@@ -19,7 +19,7 @@ pub const BLOCK_SIZE: usize = 4096;
 /// catching a file that is truncated to fewer bytes than a footer.
 const FOOTER_MAGIC: u64 = 0x4143_4352_5F53_5354; // "ACCR_SST" (LE-ish tag)
 
-/// On-disk format version. Bumped if the layout changes incompatibly.
+/// On-disk format version.
 const FORMAT_VERSION: u32 = 1;
 
 /// The value bound to a key in an SSTable entry: either live bytes or a tombstone marking the key deleted.
@@ -41,8 +41,7 @@ pub enum ValueRef<'a> {
     Delete,
 }
 
-/// One key/value record read back from an SSTable. `seq` is the global sequence number the write was
-/// assigned; the read path uses it to resolve newest-wins across tables and memtables.
+/// One key/value record read back from an SSTable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The record's key.

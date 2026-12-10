@@ -21,14 +21,12 @@ pub type BenchError = Box<dyn std::error::Error + Send + Sync>;
 /// The driver's result alias.
 pub type BenchResult<T> = std::result::Result<T, BenchError>;
 
-/// Which engine to benchmark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Engine {
     Accretion,
     Sled,
 }
 
-/// Parsed command-line configuration.
 #[derive(Debug, Clone)]
 struct Config {
     workload: String,
@@ -76,7 +74,6 @@ fn parse_args(args: &[String]) -> BenchResult<Config> {
         if !first.starts_with("--") {
             cfg.workload = first.clone();
         } else {
-            // First token was a flag: rewind by handling it below.
             return parse_flags(args, cfg);
         }
     }
@@ -142,8 +139,6 @@ fn main() -> std::process::ExitCode {
 fn run(args: &[String]) -> BenchResult<()> {
     let cfg = parse_args(args)?;
 
-    // Resolve the data directory. A caller-supplied --dir is used as-is; else a fresh, uniquely-named dir
-    // under the system temp root keeps runs isolated.
     let dir = match cfg.dir.clone() {
         Some(d) => d,
         None => {
@@ -195,7 +190,6 @@ fn run(args: &[String]) -> BenchResult<()> {
     Ok(())
 }
 
-/// Dispatch to the sled shims (only meaningful under `--features bench-sled`).
 #[cfg(feature = "bench-sled")]
 fn run_sled(cfg: &Config, dir: &std::path::Path) -> BenchResult<Vec<PhaseReport>> {
     use crate::sled_shim::{SledBuffered, SledDurable};
@@ -213,7 +207,6 @@ fn run_sled(_cfg: &Config, _dir: &std::path::Path) -> BenchResult<Vec<PhaseRepor
     Err("sled engine requires building with --features bench-sled".into())
 }
 
-/// Run the configured workload(s) against an opened engine.
 fn run_workload<K>(cfg: &Config, engine: &Arc<K>) -> BenchResult<Vec<PhaseReport>>
 where
     K: KvBench + Send + Sync + 'static,
@@ -227,8 +220,6 @@ where
         } else {
             FillOrder::Random
         };
-        // For "all" we run fill-random as the canonical fill so the read/scan
-        // phases have data; fill-seq is run separately when requested alone.
         if cfg.workload == "fill-seq" {
             out.push(runner::run_fill(
                 engine,
@@ -251,10 +242,8 @@ where
         }
     }
 
-    // point-read and scan need data present and flushed to tables (cold read).
     if want("point-read") || want("scan") {
         if cfg.workload == "point-read" || cfg.workload == "scan" {
-            // Standalone read/scan: fill first so there is something to read.
             out.push(runner::run_fill(
                 engine,
                 FillOrder::Random,
@@ -298,7 +287,6 @@ mod tests {
 
     fn sim_engine(seed: u64) -> Arc<AccretionBench> {
         let storage: Arc<dyn Storage> = Arc::new(SimFs::with_seed(seed));
-        // Small memtable so the tiny workload still crosses a flush boundary.
         Arc::new(
             AccretionBench::open_on(
                 storage,
@@ -322,8 +310,6 @@ mod tests {
 
         engine.flush().unwrap();
 
-        // Every filled key must read back its exact value (run_point_read verifies
-        // the bytes internally; a mismatch would return Err here).
         let read = runner::run_point_read(&engine, keys, keys as usize, 4, 9).unwrap();
         assert_eq!(read.ops, keys as usize);
         assert!(read.throughput > 0.0);
@@ -335,7 +321,6 @@ mod tests {
 
     #[test]
     fn fill_seq_matches_fill_random_contents() {
-        // Both fill orders must leave the same key set present.
         let random = sim_engine(2);
         runner::run_fill(&random, FillOrder::Random, 200, 2, 1).unwrap();
         random.flush().unwrap();

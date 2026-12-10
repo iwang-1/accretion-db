@@ -9,8 +9,7 @@ use rand::{Rng, SeedableRng};
 
 use super::{Storage, StorageError, StorageResult};
 
-/// How a crash mangles the most recent unsynced append. The variant chosen for a given crash is decided by
-/// the seeded rng and reported in the [`CrashReport`].
+/// How a crash mangles the most recent unsynced append.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TearMode {
     /// The unsynced tail is dropped in full (the file reverts to its last
@@ -18,10 +17,10 @@ pub enum TearMode {
     #[default]
     Drop,
     /// The unsynced tail is truncated at a seeded random byte boundary,
-    /// leaving a partial prefix — the classic "torn write" a WAL must survive.
+    /// leaving a partial prefix - the classic "torn write" a WAL must survive.
     Truncate,
     /// A single bit inside the unsynced tail is flipped, leaving the length
-    /// intact but the bytes corrupt — a CRC check must catch this.
+    /// intact but the bytes corrupt - a CRC check must catch this.
     BitFlip,
 }
 
@@ -43,13 +42,10 @@ pub struct CrashReport {
     pub tear_mode: TearMode,
     /// Length of the unsynced tail that existed at crash time (bytes).
     pub tail_len: u64,
-    /// How many bytes of that tail survived the crash (bytes). Equal to `tail_len` for
-    /// [`TearMode::BitFlip`], `0` for [`TearMode::Drop`], and a random prefix for [`TearMode::Truncate`].
+    /// How many bytes of that tail survived the crash (bytes).
     pub tail_kept: u64,
 }
 
-/// The page-cache state for one inode generation. Directory entries refer to
-/// these generations independently in the live and durable namespaces.
 #[derive(Debug, Clone, Default)]
 struct InodeState {
     /// Bytes visible to the process (buffered + durable).
@@ -60,8 +56,6 @@ struct InodeState {
     last_append_seq: Option<u64>,
 }
 
-/// The two namespace images for a path. A delete followed by a recreate can point `live_inode` at a new
-/// generation while `durable_inode` still points at the old one until the parent directory is synced.
 #[derive(Debug, Clone, Default)]
 struct PathState {
     /// Inode generation visible to the running process.
@@ -70,10 +64,9 @@ struct PathState {
     durable_inode: Option<u64>,
 }
 
-/// The mutable interior of a [`SimFs`], guarded by a single [`Mutex`].
 #[derive(Debug)]
 struct SimState {
-    /// The flat namespace, keyed by path. Sorted for deterministic `list`.
+    /// The flat namespace, keyed by path.
     files: BTreeMap<PathBuf, PathState>,
     /// Inode generations referenced by the live or durable namespace.
     inodes: BTreeMap<u64, InodeState>,
@@ -85,9 +78,8 @@ struct SimState {
     next_append_seq: u64,
     /// When `Some(n)`, a crash fires automatically once `op_count` reaches `n`.
     crash_after: Option<u64>,
-    /// Set when an armed crash fires: the simulated process is dead, so every later mutating op fails,
-    /// from any thread, until [`SimFs::resume`]. Checked under the state lock, so no op can slip in
-    /// between the crash and the halt.
+    /// Set when an armed crash fires: the simulated process is dead, so every later mutating op
+    /// fails, from any thread, until [`SimFs::resume`].
     halted: bool,
     /// The report from the most recent crash, if one has occurred.
     last_report: Option<CrashReport>,
@@ -95,8 +87,7 @@ struct SimState {
     rng: StdRng,
 }
 
-/// A deterministic, seeded power-loss simulator implementing [`Storage`]. Cheap to construct and `Send +
-/// Sync`; share it as `Arc<dyn Storage>` exactly like [`RealFs`](super::RealFs).
+/// A deterministic, seeded power-loss simulator implementing [`Storage`].
 #[derive(Debug)]
 pub struct SimFs {
     state: Mutex<SimState>,
@@ -133,14 +124,12 @@ impl Default for SimFs {
 }
 
 impl SimFs {
-    /// Number of mutating ops applied so far. `sync_file`/`sync_dir` count too: they are durability
-    /// barriers the sweep may want to crash immediately after.
+    /// Number of mutating ops applied so far.
     pub fn op_count(&self) -> u64 {
         self.state.lock().expect("simfs poisoned").op_count
     }
 
-    /// Arm an automatic [`crash`](SimFs::crash) to fire the instant `op_count` reaches `n`. This is the
-    /// deterministic "crash after op #n" hook the exhaustive sweep drives.
+    /// Arm an automatic [`crash`](SimFs::crash) to fire the instant `op_count` reaches `n`.
     pub fn arm_crash_after(&self, n: u64) {
         self.state.lock().expect("simfs poisoned").crash_after = Some(n);
     }
@@ -162,8 +151,6 @@ impl SimFs {
         Self::crash_locked(&mut st)
     }
 
-    /// The crash mechanism, operating on already-locked state so it can be invoked both from
-    /// [`crash`](SimFs::crash) and from the armed auto-crash hook without re-locking.
     fn crash_locked(st: &mut SimState) -> CrashReport {
         let ops_before_crash = st.op_count;
 
@@ -197,8 +184,7 @@ impl SimFs {
             let durable_len = inode.durable.len();
             let tail_len = (inode.live.len() - durable_len) as u64;
             let tail: Vec<u8> = inode.live[durable_len..].to_vec();
-            // Choose how the tail is mangled. Weighted toward Drop/Truncate,
-            // the physically common outcomes; BitFlip exercises the CRC path.
+            // Choose how the tail is mangled.
             let mode = match st.rng.gen_range(0u8..3) {
                 0 => TearMode::Drop,
                 1 => TearMode::Truncate,
@@ -232,8 +218,7 @@ impl SimFs {
                 .durable = kept;
         }
 
-        // Revert every inode and path to its durable image. A volatile
-        // delete/recreate therefore restores the old durable inode generation.
+        // Revert every inode and path to its durable image.
         for inode in st.inodes.values_mut() {
             inode.live = inode.durable.clone();
             inode.last_append_seq = None;
@@ -249,8 +234,6 @@ impl SimFs {
         report
     }
 
-    /// Count one mutating op and, if an [`arm_crash_after`](SimFs::arm_crash_after) threshold has now been
-    /// reached, fire the crash immediately.
     fn bump(st: &mut SimState) {
         st.op_count += 1;
         if matches!(st.crash_after, Some(n) if st.op_count >= n) {
@@ -259,7 +242,6 @@ impl SimFs {
         }
     }
 
-    /// Fail a mutating op issued after an armed crash halted the simulated process.
     fn check_live(st: &SimState, path: &Path) -> StorageResult<()> {
         if st.halted {
             return Err(StorageError::Io {
@@ -287,7 +269,6 @@ impl SimFs {
     }
 }
 
-/// Return `true` if `path` is a direct child of `dir` (same parent).
 fn is_child_of(path: &Path, dir: &Path) -> bool {
     path.parent() == Some(dir)
 }
@@ -307,8 +288,7 @@ impl Storage for SimFs {
         let inode_id = st.next_inode;
         st.next_inode += 1;
         st.inodes.insert(inode_id, InodeState::default());
-        // Keep any old durable directory entry intact. The new generation is process-visible immediately
-        // but replaces the old one durably only after a parent-directory sync.
+        // Keep any old durable directory entry intact.
         st.files.entry(path.to_path_buf()).or_default().live_inode = Some(inode_id);
         Self::bump(&mut st);
         Ok(())
@@ -412,8 +392,7 @@ impl Storage for SimFs {
             if !is_child_of(path, dir) {
                 continue;
             }
-            // Commit the live directory entry exactly. The selected inode's
-            // buffered bytes remain governed by `sync_file`.
+            // Commit the live directory entry exactly.
             entry.durable_inode = entry.live_inode;
         }
         st.files
@@ -432,8 +411,7 @@ impl Storage for SimFs {
             .and_then(|entry| entry.live_inode)
             .ok_or_else(|| StorageError::NotFound(from.to_path_buf()))?;
         if from != to {
-            // Move the live directory link to the same inode generation. Both
-            // namespace changes remain volatile until `sync_dir`.
+            // Move the live directory link to the same inode generation.
             st.files.entry(to.to_path_buf()).or_default().live_inode = Some(inode_id);
             st.files.get_mut(from).expect("source present").live_inode = None;
         }
@@ -468,7 +446,7 @@ impl Storage for SimFs {
             .filter(|(path, entry)| entry.live_inode.is_some() && is_child_of(path, dir))
             .map(|(path, _)| path.clone())
             .collect();
-        // `files` is a BTreeMap, so iteration — and thus this list — is sorted.
+        // `files` is a BTreeMap, so iteration - and thus this list - is sorted.
         Ok(out)
     }
 
@@ -512,8 +490,6 @@ mod tests {
         buf
     }
 
-    /// Buffered bytes are visible to the process but do not survive a crash
-    /// until a covering `sync_file` promotes them to durable.
     #[test]
     fn buffered_vs_durable_promotion() {
         let fs = SimFs::with_seed(1);
@@ -539,7 +515,6 @@ mod tests {
         assert!(survived.len() <= b"durable-buffered".len());
     }
 
-    /// A `Truncate` crash keeps a prefix of the unsynced tail.
     #[test]
     fn torn_append_keeps_prefix() {
         // Find a seed that yields a partial (non-empty, non-full) truncation.
@@ -558,8 +533,6 @@ mod tests {
         panic!("no seed produced a partial torn append in range");
     }
 
-    /// A file whose creation was never `sync_dir`'d vanishes entirely on crash:
-    /// its directory entry was volatile.
     #[test]
     fn volatile_create_vanishes_on_crash() {
         let fs = SimFs::with_seed(7);
@@ -572,8 +545,6 @@ mod tests {
         assert!(fs.list(&root()).expect("list").is_empty());
     }
 
-    /// `arm_crash_after(n)` fires deterministically once the op count reaches n,
-    /// leaving a retrievable report — the exhaustive-sweep scheduling hook.
     #[test]
     fn armed_crash_fires_at_op_n() {
         let fs = SimFs::with_seed(3);
@@ -585,8 +556,6 @@ mod tests {
         assert_eq!(report.ops_before_crash, 3);
     }
 
-    /// An atomic replace over an *already-durable* file (the manifest's
-    /// tmp+sync_file+rename-over-`manifest`+sync_dir protocol) must, after a crash following the `sync_dir`, durably resolve to the new content — not.
     #[test]
     fn rename_over_durable_file_commits_new_content_on_dir_sync() {
         let fs = SimFs::with_seed(1);
@@ -611,8 +580,6 @@ mod tests {
         assert_eq!(read_all(&fs, &man), b"VERSION-2222");
     }
 
-    /// A rename-over-durable that crashes *before* the committing `sync_dir` reverts the destination to its
-    /// old durable content — the replace never happened.
     #[test]
     fn rename_over_durable_reverts_if_crash_before_dir_sync() {
         let fs = SimFs::with_seed(1);
@@ -632,8 +599,6 @@ mod tests {
         assert_eq!(read_all(&fs, &man), b"VERSION-1");
     }
 
-    /// A rename is volatile until the parent is `sync_dir`'d: a crash reverts to
-    /// the last durable directory image.
     #[test]
     fn rename_volatile_until_dir_sync() {
         let fs = SimFs::with_seed(5);
@@ -649,8 +614,6 @@ mod tests {
         assert_eq!(read_all(&fs, &a), b"payload");
     }
 
-    /// Syncing a directory commits the file name, not its buffered payload. After a crash the path
-    /// therefore remains, while the payload is still treated as an unsynced tail rather than silently promoted to durable.
     #[test]
     fn dir_sync_commits_name_but_not_unsynced_bytes() {
         let fs = SimFs::with_seed(11);

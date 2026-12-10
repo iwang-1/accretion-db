@@ -12,7 +12,6 @@ fn dir() -> PathBuf {
     PathBuf::from("/db")
 }
 
-/// Small memtable so a handful of writes forces real flushes and compactions.
 fn small_opts(durability: Durability) -> Options {
     Options {
         durability,
@@ -38,7 +37,6 @@ fn put_get_delete_roundtrip_memtable() {
 
     db.delete(b"alpha").unwrap();
     assert_eq!(db.get(b"alpha").unwrap(), None);
-    // Overwrite wins.
     db.put(b"beta", b"22").unwrap();
     assert_eq!(db.get(b"beta").unwrap(), Some(b"22".to_vec()));
 }
@@ -55,7 +53,6 @@ fn values_survive_flush_to_sstable() {
         .unwrap();
     }
     db.flush().unwrap();
-    // After a forced flush the memtable is empty; reads must come from tables.
     for i in 0..50u32 {
         assert_eq!(
             db.get(format!("key{i:04}").as_bytes()).unwrap(),
@@ -107,7 +104,6 @@ fn scan_yields_sorted_live_pairs() {
     db.put(b"k010", b"updated").unwrap();
 
     let got: Vec<(Vec<u8>, Vec<u8>)> = db.scan(..).unwrap().collect();
-    // Ascending keys, k005 gone, k010 reflects the newest write.
     assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "scan not sorted");
     assert!(
         !got.iter().any(|(k, _)| k == b"k005"),
@@ -136,8 +132,6 @@ fn bounded_scan_respects_range() {
 
 #[test]
 fn reopen_recovers_flushed_and_walled_writes() {
-    // Share one SimFs handle across two Db opens: the second sees exactly what
-    // the first made durable (no crash here, so all buffered bytes persist too).
     let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(7));
     {
         let db = open_sim(Arc::clone(&fs), small_opts(Durability::Always));
@@ -145,7 +139,6 @@ fn reopen_recovers_flushed_and_walled_writes() {
             db.put(format!("k{i:03}").as_bytes(), format!("v{i}").as_bytes())
                 .unwrap();
         }
-        // Some data is flushed to tables, the tail is still only in the WAL.
         db.flush().unwrap();
         db.put(b"tail", b"only-in-wal").unwrap();
     }
@@ -163,8 +156,6 @@ fn reopen_recovers_flushed_and_walled_writes() {
 fn compaction_triggers_and_preserves_data() {
     let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(8));
     let db = open_sim(Arc::clone(&fs), small_opts(Durability::Always));
-    // Enough distinct keys with forced flushes to build several tiers and force
-    // at least one compaction.
     for round in 0..12u32 {
         for i in 0..10u32 {
             let k = format!("k{i:02}");
@@ -173,14 +164,12 @@ fn compaction_triggers_and_preserves_data() {
         }
         db.flush().unwrap();
     }
-    // Newest round wins for every key.
     for i in 0..10u32 {
         assert_eq!(
             db.get(format!("k{i:02}").as_bytes()).unwrap(),
             Some(b"r11".to_vec())
         );
     }
-    // Survives a reopen (manifest + any remaining WAL).
     drop(db);
     let db2 = open_sim(fs, small_opts(Durability::Always));
     for i in 0..10u32 {
@@ -213,8 +202,6 @@ fn realfs_smoke_roundtrip_and_reopen() {
     }
     assert_eq!(db2.get(b"late").unwrap(), Some(b"buffered".to_vec()));
 }
-
-// ---- WriteBatch ----
 
 use accretion_db::WriteBatch;
 
@@ -268,7 +255,6 @@ fn write_batch_larger_than_memtable_flushes_and_reads_back() {
         batch.put(format!("k{i:03}").as_bytes(), format!("v{i:03}").as_bytes());
     }
     db.write_batch(&batch).unwrap();
-    // Single puts after the batch must get sequence numbers above every batch op.
     db.put(b"k000", b"after").unwrap();
     db.flush().unwrap();
     drop(db);
@@ -282,17 +268,11 @@ fn write_batch_larger_than_memtable_flushes_and_reads_back() {
     }
 }
 
-// ---- Index-seeking range scans ----
-
-/// Every bound kind on both ends, against a reference model, over a DB with many SSTables and data
-/// blocks, so a seek can land on a block boundary, inside a block, before the first key, or past the
-/// last one.
 #[test]
 fn scan_matches_model_for_every_bound_kind() {
     use std::collections::BTreeMap;
     use std::ops::Bound;
 
-    // Tiny xorshift so the test is deterministic without extra dependencies.
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = move || {
         state ^= state << 13;
@@ -334,8 +314,6 @@ fn scan_matches_model_for_every_bound_kind() {
         _ => Bound::Unbounded,
     };
     for _ in 0..3000 {
-        // Keys from a slightly wider space than was written, so bounds also fall before the first
-        // key, after the last, and between existing keys.
         let a = format!("key{:05}", next() % 4100).into_bytes();
         let b = format!("key{:05}", next() % 4100).into_bytes();
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
@@ -353,8 +331,6 @@ fn scan_matches_model_for_every_bound_kind() {
         assert_eq!(got, expected, "scan({range:?})");
     }
 
-    // Ranges that start or end exactly on a table's boundary keys, which random bounds rarely hit:
-    // these pin the table-skipping check at both edges.
     let version = db.debug_version();
     let tables: Vec<_> = version.all_tables().cloned().collect();
     assert!(
@@ -387,10 +363,6 @@ fn scan_matches_model_for_every_bound_kind() {
     }
 }
 
-// ---- Background compaction ----
-
-/// Several writer threads against background compaction: every write lands, compaction keeps up
-/// (no tier left at or above the fanout once flushed), and reads match a model throughout.
 #[test]
 fn background_compaction_with_concurrent_writers_matches_model() {
     use std::collections::BTreeMap;
@@ -412,7 +384,6 @@ fn background_compaction_with_concurrent_writers_matches_model() {
                 let model = Arc::clone(&model);
                 std::thread::spawn(move || {
                     for i in 0..600u32 {
-                        // Disjoint key ranges per writer, so the model needs no ordering between threads.
                         let key = format!("w{w}-k{:03}", i % 150).into_bytes();
                         if i % 7 == 3 {
                             db.delete(&key).unwrap();
@@ -444,7 +415,6 @@ fn background_compaction_with_concurrent_writers_matches_model() {
             model.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         assert_eq!(scanned, expected, "{mode:?}");
         drop(db);
-        // Reopen (inline mode) and check again: what the background thread installed is durable.
         let db = open_sim(
             fs,
             Options {

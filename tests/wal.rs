@@ -13,7 +13,6 @@ fn dir() -> PathBuf {
     PathBuf::from(DIR)
 }
 
-/// The canonical crash workload: append `records` distinct payloads through a freshly-opened WAL in `mode`.
 fn payloads(n: usize) -> Vec<Vec<u8>> {
     (0..n).map(|i| format!("r{i:03}").into_bytes()).collect()
 }
@@ -24,15 +23,12 @@ fn open(fs: Arc<dyn Storage>, mode: Durability) -> (Wal, accretion_db::wal::Reco
         &dir(),
         WalOptions {
             durability: mode,
-            // Small segments so the sweep also crosses rotation boundaries.
             segment_size: 128,
         },
     )
     .expect("open wal")
 }
 
-/// Assert the recovered records are a clean prefix of `expected`: same values,
-/// in order, no phantom or reordered entries.
 fn assert_prefix(recovered: &[Vec<u8>], expected: &[Vec<u8>]) {
     assert!(
         recovered.len() <= expected.len(),
@@ -45,8 +41,6 @@ fn assert_prefix(recovered: &[Vec<u8>], expected: &[Vec<u8>]) {
     }
 }
 
-/// Exhaustive deterministic crash sweep in a durable mode: crash after every storage op of a multi-append
-/// workload, reopen, and confirm the recovered log is always a clean prefix.
 fn sweep_durable(mode: Durability, seed: u64) -> u64 {
     let expected = payloads(12);
     let body_records = expected.clone();
@@ -76,14 +70,10 @@ fn crash_sweep_always_is_prefix_consistent() {
 
 #[test]
 fn crash_sweep_group_commit_is_prefix_consistent() {
-    // GroupCommit with a single writer thread still runs one full commit per append (it becomes its own
-    // leader), so the durable-prefix invariant holds op-for-op just like Always.
     let n = sweep_durable(Durability::GroupCommit, 7);
     assert!(n > 0);
 }
 
-/// A record whose `append` returned before the crash (acked) must survive, in a durable mode. We arm the
-/// crash for after the workload's final op so every append completed durably, then confirm all records are present.
 #[test]
 fn acked_records_survive_crash_always() {
     let recs = payloads(6);
@@ -118,11 +108,8 @@ fn acked_records_survive_crash_always() {
     );
 }
 
-/// Crash *mid-append*.
 #[test]
 fn crash_mid_append_never_half_applies() {
-    // Workload: open (create+sync_dir on fresh) then one append that fsyncs. We sweep every crash point
-    // and, for each, verify prefix consistency — this includes the exact op boundary between the buffered append and its sync.
     let expected = payloads(3);
     let body_recs = expected.clone();
     let body = move |fs: Arc<dyn Storage>| {
@@ -134,14 +121,12 @@ fn crash_mid_append_never_half_applies() {
     let verify_expected = expected.clone();
     let verify = move |fs: Arc<dyn Storage>, _r: &_| {
         let (_wal, rec) = open(fs, Durability::Always);
-        // No corrupt/torn frame is ever surfaced; only a clean prefix.
         assert_prefix(&rec.records, &verify_expected);
     };
     let n = crash_sweep(99, body, verify);
     assert!(n >= 3);
 }
 
-/// Reopening after a crash and appending more records leaves a log that recovers cleanly.
 #[test]
 fn reopen_after_crash_then_append_recovers_clean() {
     run_crash(
@@ -154,15 +139,11 @@ fn reopen_after_crash_then_append_recovers_clean() {
             }
         },
         |fs, _report| {
-            // First reopen: recovers whatever survived (a clean prefix) and
-            // truncates any torn tail.
             let (wal, rec1) = open(fs.clone(), Durability::Always);
             let survived = rec1.records.len();
-            // Append two fresh records post-recovery.
             wal.append(b"post-a").expect("append");
             wal.append(b"post-b").expect("append");
             drop(wal);
-            // Second reopen: the survived prefix plus the two new records, clean.
             let (_wal2, rec2) = open(fs, Durability::Always);
             assert_eq!(rec2.records.len(), survived + 2);
             assert_eq!(rec2.records[survived], b"post-a");
@@ -171,8 +152,6 @@ fn reopen_after_crash_then_append_recovers_clean() {
     );
 }
 
-/// RealFs smoke test: the same open → append → reopen → replay cycle must work against the real filesystem
-/// (via `tempfile`), proving the WAL is not SimFs-specific.
 #[test]
 fn realfs_smoke_round_trip() {
     use accretion_db::RealFs;
@@ -199,7 +178,6 @@ fn realfs_smoke_round_trip() {
         }
     }
 
-    // Reopen and confirm every record replays in order off real disk.
     let (_wal2, rec2) = Wal::open(
         fs,
         &root,
@@ -212,8 +190,6 @@ fn realfs_smoke_round_trip() {
     assert_eq!(rec2.records, recs);
 }
 
-/// Sanity that the harness sees the WAL's storage ops (guards against a workload
-/// that silently does nothing).
 #[test]
 fn workload_issues_storage_ops() {
     let n = count_ops(1, |fs: Arc<dyn Storage>| {
@@ -228,8 +204,6 @@ mod property {
     use super::*;
     use proptest::prelude::*;
 
-    /// Map a proptest-chosen index onto a durable mode. `OsBuffered` is excluded here because it makes no
-    /// durability promise, so "acked ⇒ survives" — the property under test — does not apply to it.
     fn durable_mode(pick: bool) -> Durability {
         if pick {
             Durability::Always
@@ -239,8 +213,6 @@ mod property {
     }
 
     proptest! {
-        // Random durable-mode crash schedules: for an arbitrary record set, an arbitrary crash point, and
-        // either durable mode, recovery yields a clean prefix of the written records.
         #![proptest_config(ProptestConfig::with_cases(200))]
         #[test]
         fn random_crash_point_is_prefix_consistent(
@@ -250,7 +222,6 @@ mod property {
             mode_pick in any::<bool>(),
         ) {
             let mode = durable_mode(mode_pick);
-            // Distinct, self-identifying payloads of the chosen lengths.
             let records: Vec<Vec<u8>> = record_lens
                 .iter()
                 .enumerate()
@@ -269,7 +240,6 @@ mod property {
                 }
             };
 
-            // Count ops, then crash at a fraction of the way through.
             let n = count_ops(seed, &body);
             let crash_at = ((n as f64 * crash_frac) as u64).clamp(1, n.max(1));
 
@@ -279,8 +249,6 @@ mod property {
                 crash_at,
                 body,
                 move |fs, _report| {
-                    // Plain assertions here: proptest catches the panic and shrinks to a minimal
-                    // counterexample. (`prop_assert!` cannot be used — the verifier closure returns `()`, not a `TestCaseResult`.)
                     let (_wal, rec) = open(fs, mode);
                     assert!(
                         rec.records.len() <= verify_recs.len(),

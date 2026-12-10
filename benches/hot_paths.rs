@@ -5,7 +5,6 @@ use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion
 use accretion_db::memtable::{InternalValue, Memtable};
 use accretion_db::sstable::BloomFilter;
 
-/// A fixed 16-byte key for index `i` (matches the bench workload key shape).
 fn key_for(i: u64) -> Vec<u8> {
     let mut k = vec![0u8; 16];
     k[8..].copy_from_slice(&i.to_be_bytes());
@@ -29,7 +28,6 @@ fn bench_bloom(c: &mut Criterion) {
         );
     });
 
-    // A populated filter for the query benches.
     let mut bloom = BloomFilter::new(n, 10);
     for i in 0..n as u64 {
         bloom.insert(&key_for(i));
@@ -45,7 +43,6 @@ fn bench_bloom(c: &mut Criterion) {
     });
 
     group.bench_function("contains_miss", |b| {
-        // Keys well outside the inserted range: exercises the true-negative path.
         let mut i = n as u64;
         b.iter(|| {
             let hit = bloom.contains(black_box(&key_for(i)));
@@ -74,7 +71,6 @@ fn bench_memtable(c: &mut Criterion) {
         );
     });
 
-    // A populated memtable for the read bench.
     let mut mt = Memtable::new();
     for i in 0..n as u64 {
         mt.insert(key_for(i), InternalValue::value(i, key_for(i)));

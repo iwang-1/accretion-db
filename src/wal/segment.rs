@@ -27,8 +27,7 @@ pub(crate) fn parse_segment_id(path: &Path) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
-/// List every WAL segment in `dir`, returning `(id, path)` pairs sorted by id. Non-segment files in the
-/// directory (e.g. a manifest, or a `.tmp` rewrite in progress) are ignored.
+/// List every WAL segment in `dir`, returning `(id, path)` pairs sorted by id.
 pub(crate) fn list_segments(fs: &dyn Storage, dir: &Path) -> StorageResult<Vec<(u64, PathBuf)>> {
     let mut out: Vec<(u64, PathBuf)> = fs
         .list(dir)?
@@ -39,19 +38,17 @@ pub(crate) fn list_segments(fs: &dyn Storage, dir: &Path) -> StorageResult<Vec<(
     Ok(out)
 }
 
-/// A handle to one open, writable segment file. Tracks the id, path, and the current write offset (the
-/// file's length as far as this process is concerned) so appends know where the next frame lands.
+/// A handle to one open, writable segment file.
 #[derive(Debug)]
 pub(crate) struct Segment {
     id: u64,
     path: PathBuf,
-    /// Byte length written so far — the offset the next append begins at.
+    /// Byte length written so far - the offset the next append begins at.
     write_offset: u64,
 }
 
 impl Segment {
-    /// Create a brand-new, empty segment file `<id>.wal` in `dir`. The file's directory entry is not
-    /// durable until the caller `sync_dir`s the parent (the pipeline does this on open and on rotation).
+    /// Create a brand-new, empty segment file `<id>.wal` in `dir`.
     pub(crate) fn create(fs: &dyn Storage, dir: &Path, id: u64) -> StorageResult<Segment> {
         let path = segment_path(dir, id);
         fs.create(&path)?;
@@ -62,8 +59,7 @@ impl Segment {
         })
     }
 
-    /// Adopt an existing segment file, taking its current length as the write
-    /// offset. Used when reopening a log whose tail segment is still writable.
+    /// Adopt an existing segment file, taking its current length as the write offset.
     pub(crate) fn open(fs: &dyn Storage, dir: &Path, id: u64) -> StorageResult<Segment> {
         let path = segment_path(dir, id);
         let write_offset = fs.len(&path)?;
@@ -90,8 +86,7 @@ impl Segment {
         self.write_offset
     }
 
-    /// Append an already-encoded frame's bytes, advancing the write offset. The bytes are buffered (not
-    /// durable) until [`sync`](Segment::sync).
+    /// Append an already-encoded frame's bytes, advancing the write offset.
     pub(crate) fn append(&mut self, fs: &dyn Storage, bytes: &[u8]) -> StorageResult<()> {
         let at = fs.append(&self.path, bytes)?;
         debug_assert_eq!(at, self.write_offset, "append landed at unexpected offset");

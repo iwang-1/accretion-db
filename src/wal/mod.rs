@@ -1,5 +1,4 @@
-//! Write-ahead log: crc-framed, segmented, with a mode-driven commit pipeline. The WAL is the engine's
-//! durability anchor.
+//! Write-ahead log: crc-framed, segmented, with a mode-driven commit pipeline.
 
 mod frame;
 pub mod recovery;
@@ -21,13 +20,12 @@ pub const DEFAULT_SEGMENT_SIZE: u64 = 4 * 1024 * 1024;
 /// The durability contract [`Wal::append`] honours before returning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Durability {
-    /// `fsync` on every commit — each ack implies durability.
+    /// `fsync` on every commit - each ack implies durability.
     #[default]
     Always,
     /// Batch concurrent writers into one `fsync` (the headline mode).
     GroupCommit,
-    /// Ack without requiring a durability barrier — fast, not crash-safe.
-    /// Segment rotation may sync data, but an ack has no durability guarantee.
+    /// Ack without requiring a durability barrier - fast, not crash-safe.
     OsBuffered,
 }
 
@@ -56,15 +54,11 @@ impl Default for WalOptions {
     }
 }
 
-/// The segment-writing half of the WAL, guarded by its own mutex so the group-commit leader can hold it
-/// across I/O while the coordinator lock is free for other writers to enqueue.
 #[derive(Debug)]
 struct Writer {
     active: Segment,
 }
 
-/// The commit-coordination half: the pending queue plus the bookkeeping that
-/// lets one leader sync a whole batch and wake every writer it covered.
 #[derive(Debug, Default)]
 struct Coord {
     /// FIFO of `(seq, frame_bytes)` awaiting a durability barrier.
@@ -164,7 +158,6 @@ impl Wal {
         }
     }
 
-    /// `Always` / per-write path: write the single frame and `fsync` before ack.
     fn commit_sync_now(&self, frame: Vec<u8>) -> StorageResult<()> {
         let mut w = self.writer.lock().expect("wal writer poisoned");
         w.active.append(&*self.fs, &frame)?;
@@ -173,7 +166,6 @@ impl Wal {
         Ok(())
     }
 
-    /// `OsBuffered` path: append without requiring a durability barrier.
     fn commit_buffered(&self, frame: Vec<u8>) -> StorageResult<()> {
         let mut w = self.writer.lock().expect("wal writer poisoned");
         w.active.append(&*self.fs, &frame)?;
@@ -181,8 +173,6 @@ impl Wal {
         Ok(())
     }
 
-    /// `GroupCommit` path: enqueue this frame, then either lead a batch (draining
-    /// the queue and issuing one `fsync`) or park until a leader syncs our seq.
     fn commit_group(&self, frame: Vec<u8>) -> StorageResult<()> {
         // 1. Enqueue and claim a sequence number.
         let my_seq = {
@@ -219,14 +209,13 @@ impl Wal {
             let highest = batch.last().map(|(s, _)| *s).unwrap_or(my_seq);
             let io = self.write_batch(&batch);
 
-            // 3. Publish the outcome and wake every parked follower.
+            // 3.
             let mut c = self.coord.lock().expect("wal coord poisoned");
             c.leader_active = false;
             match &io {
                 Ok(()) => c.synced_through = c.synced_through.max(highest),
                 Err(_) => {
-                    // The batch was not made durable. Return the taken frames to the front of the queue
-                    // (they hold the lowest seqs, so this preserves order) so a subsequent leader retries them rather than silently stranding parked followers.
+                    // The batch was not made durable.
                     let mut restored = batch;
                     restored.extend(std::mem::take(&mut c.queue));
                     c.queue = restored;
@@ -240,8 +229,6 @@ impl Wal {
         }
     }
 
-    /// Write every frame of a batch to the active segment and issue one `fsync`,
-    /// rolling the segment afterward if it crossed the size threshold.
     fn write_batch(&self, batch: &[(u64, Vec<u8>)]) -> StorageResult<()> {
         let mut w = self.writer.lock().expect("wal writer poisoned");
         for (_, frame) in batch {
@@ -252,7 +239,6 @@ impl Wal {
         Ok(())
     }
 
-    /// Roll to a fresh segment if the active one has crossed `segment_size`.
     fn maybe_rotate(&self, w: &mut Writer) -> StorageResult<()> {
         if w.active.len() < self.segment_size {
             return Ok(());
@@ -289,8 +275,6 @@ mod tests {
         .expect("open wal")
     }
 
-    /// Round-trip through every durability mode: whatever is appended replays in
-    /// order after reopening the log.
     fn round_trip_for(mode: Durability) {
         let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(1));
         let (wal, rec) = open(fs.clone(), mode);
@@ -356,8 +340,6 @@ mod tests {
         assert!(rec.records.iter().all(|r| r == b"0123456789"));
     }
 
-    /// Group commit under real thread concurrency: many writers, every acked record must be present and
-    /// correct after reopen.
     #[test]
     fn group_commit_concurrent_writers_all_durable() {
         let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(1));

@@ -26,20 +26,15 @@ fn encode_frame(key: &[u8], value: &[u8]) -> Vec<u8> {
     frame
 }
 
-/// A toy append-only key/value store over the [`Storage`] seam. `put` is durable-on-return: it appends a
-/// CRC frame and `sync_file`s before acknowledging, so any acked key must survive a crash.
 struct ToyStore {
     fs: Arc<dyn Storage>,
     log: PathBuf,
 }
 
 impl ToyStore {
-    /// Open (creating if absent) the store rooted at `dir`, returning the store
-    /// and the map of key→value recovered from the durable log.
     fn open(fs: Arc<dyn Storage>, dir: &Path) -> (Self, BTreeMap<Vec<u8>, Vec<u8>>) {
         let log = dir.join("toy.log");
         if fs.open(&log).is_err() {
-            // First open: create the log and make its directory entry durable.
             fs.create(&log).expect("create log");
             fs.sync_file(&log).expect("sync new log");
             fs.sync_dir(dir).expect("sync dir");
@@ -48,14 +43,11 @@ impl ToyStore {
         (ToyStore { fs, log }, recovered)
     }
 
-    /// Scan the log frame by frame, applying each valid record. Stops at the
-    /// first frame that is short (torn) or fails its CRC — the torn-tail rule.
     fn recover(fs: &Arc<dyn Storage>, log: &Path) -> BTreeMap<Vec<u8>, Vec<u8>> {
         let mut map = BTreeMap::new();
         let len = fs.len(log).unwrap_or(0);
         let mut off: u64 = 0;
         loop {
-            // Frame header: length + CRC.
             let mut header = [0u8; LEN_SZ + CRC_SZ];
             if off + header.len() as u64 > len {
                 break; // torn / no more frames
@@ -79,7 +71,6 @@ impl ToyStore {
                 break; // torn or corrupt: stop, discard rest
             }
 
-            // Decode key/value.
             if payload.len() < LEN_SZ {
                 break;
             }
@@ -96,8 +87,6 @@ impl ToyStore {
         map
     }
 
-    /// Durable put: append a frame and `sync_file` before returning. Returns
-    /// only once the write is guaranteed to survive a crash.
     fn put(&self, key: &[u8], value: &[u8]) {
         let frame = encode_frame(key, value);
         self.fs.append(&self.log, &frame).expect("append frame");
@@ -105,8 +94,6 @@ impl ToyStore {
     }
 }
 
-/// Sanity: the harness counts the same op total the workload actually issues. The workload below performs,
-/// per key: 1 append + 1 sync_file = 2 ops, plus the 3 setup ops (create + sync_file + sync_dir) on first open.
 #[test]
 fn count_ops_matches_workload() {
     let n = count_ops(1, |fs| {
@@ -116,12 +103,9 @@ fn count_ops_matches_workload() {
         store.put(b"a", b"1");
         store.put(b"b", b"2");
     });
-    // 3 setup + 2 puts * 2 ops = 7.
     assert_eq!(n, 7);
 }
 
-/// The core harness invariant: exhaustively crash after every single storage op of a multi-put workload and
-/// confirm the recovered store is always *prefix- consistent*.
 #[test]
 fn crash_sweep_is_prefix_consistent() {
     let keys: &[(&[u8], &[u8])] = &[
@@ -142,8 +126,6 @@ fn crash_sweep_is_prefix_consistent() {
     let verify = |fs: Arc<dyn Storage>, _report: &_| {
         let dir = PathBuf::from("/db");
         let (_store, recovered) = ToyStore::open(fs, &dir);
-        // The recovered keys must be a prefix of the workload's key order, each with its correct value:
-        // this rejects phantom keys, reordering, and partial/torn frames that slipped past the CRC check.
         let mut expected = recovered.len();
         for (k, v) in keys.iter().take(recovered.len()) {
             assert_eq!(
@@ -158,15 +140,11 @@ fn crash_sweep_is_prefix_consistent() {
     };
 
     let n = crash_sweep(42, body, verify);
-    // 3 setup + 4 puts * 2 ops = 11 distinct crash points swept.
     assert_eq!(n, 11);
 }
 
-/// A single acknowledged (append + sync) put must survive a crash that is armed
-/// for *after* its sync op — durability actually holds through the harness.
 #[test]
 fn acked_put_survives_crash() {
-    // count: 3 setup + 1 put*2 = 5 ops. Crash after op 5 (the sync) => durable.
     run_crash(
         7,
         5,
@@ -187,11 +165,8 @@ fn acked_put_survives_crash() {
     );
 }
 
-/// An un-acked put.
 #[test]
 fn unacked_put_never_half_applies() {
-    // 3 setup ops, then append (op 4), then sync (op 5). Crash after op 4: the
-    // frame is appended but unsynced, so it is buffered and may be torn/dropped.
     run_crash(
         11,
         4,
@@ -203,12 +178,10 @@ fn unacked_put_never_half_applies() {
         |fs, _report| {
             let dir = PathBuf::from("/db");
             let (_store, recovered) = ToyStore::open(fs, &dir);
-            // The un-acked key must not reappear with a wrong value.
             match recovered.get(b"maybe".as_slice()) {
                 None => {}
                 Some(v) => assert_eq!(v.as_slice(), b"lost"),
             }
-            // No phantom keys either way.
             assert!(recovered.len() <= 1);
         },
     );

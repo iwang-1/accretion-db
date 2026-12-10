@@ -21,8 +21,6 @@ pub fn key_for(i: u64) -> Vec<u8> {
 /// a reader can recompute and byte-compare the expected value for any index.
 pub fn value_for(i: u64) -> Vec<u8> {
     let mut v = vec![0u8; VALUE_LEN];
-    // Stamp the index in the first 8 bytes, then fill the rest with an
-    // index-derived byte pattern so distinct indices have distinct values.
     v[..8].copy_from_slice(&i.to_le_bytes());
     let seed = i.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     for (j, b) in v[8..].iter_mut().enumerate() {
@@ -34,10 +32,7 @@ pub fn value_for(i: u64) -> Vec<u8> {
 /// The order in which the fill phase writes `n` keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillOrder {
-    /// Ascending index order (fill-seq): best case for sorted-run building.
     Sequential,
-    /// A seeded random permutation of `0..n` (fill-random): stresses the
-    /// memtable and compaction merge with out-of-order keys.
     Random,
 }
 

@@ -1,5 +1,4 @@
-//! WAL recovery: replay durable records and locate the clean truncation point. Recovery reads each segment
-//! in id order and decodes frames back-to-back.
+//! WAL recovery: replay durable records and locate the clean truncation point.
 
 use std::path::{Path, PathBuf};
 
@@ -28,14 +27,12 @@ pub struct Recovered {
     /// segments existed.
     pub tail_segment: Option<u64>,
     /// The byte offset within [`tail_segment`](Recovered::tail_segment) of the first byte that is *not*
-    /// part of a valid record — i.e. the length the tail segment should be truncated to so it holds only clean frames.
+    /// part of a valid record - i.e. the length the tail segment should be truncated to so it holds only clean frames.
     pub tail_valid_len: u64,
     /// Why the scan of the tail segment stopped.
     pub stop_reason: StopReason,
 }
 
-/// Scan a single already-read segment buffer, appending decoded payloads to `out`. Returns `(valid_len,
-/// stop_reason)` where `valid_len` is the offset of the first byte past the last cleanly-decoded frame.
 fn scan_buffer(buf: &[u8], out: &mut Vec<Vec<u8>>) -> (u64, StopReason) {
     let mut off = 0usize;
     loop {
@@ -53,8 +50,7 @@ fn scan_buffer(buf: &[u8], out: &mut Vec<Vec<u8>>) -> (u64, StopReason) {
     }
 }
 
-/// Replay every WAL segment under `dir` in id order, applying the torn-tail rule. Records from all
-/// fully-clean leading segments plus the clean prefix of the final segment are returned in order.
+/// Replay every WAL segment under `dir` in id order, applying the torn-tail rule.
 pub fn recover(fs: &dyn Storage, dir: &Path) -> StorageResult<Recovered> {
     let segments = segment::list_segments(fs, dir)?;
     let mut result = Recovered::default();
@@ -112,7 +108,6 @@ pub fn truncate_tail(
     Ok(())
 }
 
-/// Path of the scratch file used while rewriting a segment to its valid prefix.
 fn tmp_path(dir: &Path, id: u64) -> PathBuf {
     dir.join(format!("{id:020}.wal.tmp"))
 }

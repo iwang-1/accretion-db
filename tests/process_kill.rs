@@ -16,8 +16,6 @@ use accretion_db::Durability;
 
 const MIN_ACKNOWLEDGED_WRITES: u64 = 8;
 
-/// Must match `accretion-crashtest`'s `key_for` / `value_for` exactly so the
-/// parent can reconstruct the expected value for any acked index.
 fn key_for(i: u64) -> Vec<u8> {
     format!("key{i:012}").into_bytes()
 }
@@ -34,14 +32,10 @@ fn child_opts() -> Options {
     }
 }
 
-/// Path to the freshly-built `accretion-crashtest` binary. Cargo sets
-/// `CARGO_BIN_EXE_<name>` for every bin target when building tests.
 fn crashtest_bin() -> String {
     env!("CARGO_BIN_EXE_accretion-crashtest").to_string()
 }
 
-/// Terminate the writer without unwinding. `Child::kill` sends SIGKILL on Unix
-/// and reports delivery failure instead of letting the test wait indefinitely.
 fn sigkill(child: &mut Child) {
     child.kill().expect("send SIGKILL to writer child");
 }
@@ -50,8 +44,6 @@ fn acknowledged_count(highest_acked: Option<u64>) -> u64 {
     highest_acked.map_or(0, |highest| highest.saturating_add(1))
 }
 
-/// Spawn the writer, collect the highest acknowledged index it printed before we
-/// kill it, then reopen and verify. Returns the number of acked keys verified.
 fn run_one_kill(dir: &Path, settle: Duration) -> u64 {
     let mut child = Command::new(crashtest_bin())
         .arg("write")
@@ -61,8 +53,6 @@ fn run_one_kill(dir: &Path, settle: Duration) -> u64 {
         .spawn()
         .expect("spawn accretion-crashtest");
 
-    // Read acknowledged indices on a separate thread so a stalled child cannot
-    // block the test forever in `BufRead::lines`.
     let stdout = child.stdout.take().expect("child stdout");
     let (acked_tx, acked_rx) = mpsc::channel();
     let reader_thread = thread::spawn(move || {
@@ -76,7 +66,6 @@ fn run_one_kill(dir: &Path, settle: Duration) -> u64 {
     });
     let mut highest_acked: Option<u64> = None;
 
-    // Let the child run for the requested window and require a nontrivial durable prefix before killing it.
     let started = Instant::now();
     let settle_deadline = started + settle;
     let hard_deadline = started + std::cmp::max(settle.saturating_mul(10), Duration::from_secs(5));
@@ -96,12 +85,9 @@ fn run_one_kill(dir: &Path, settle: Duration) -> u64 {
         }
     }
 
-    // Abruptly terminate the writer, then reopen from another process.
     sigkill(&mut child);
     let _ = child.wait();
     reader_thread.join().expect("stdout reader thread");
-    // Drain any lines already emitted-and-flushed before the kill: those indices
-    // were acknowledged too, so count them toward what must survive.
     for idx in acked_rx.try_iter() {
         highest_acked = Some(highest_acked.map_or(idx, |h| h.max(idx)));
     }
@@ -113,7 +99,6 @@ fn run_one_kill(dir: &Path, settle: Duration) -> u64 {
          {MIN_ACKNOWLEDGED_WRITES} before SIGKILL"
     );
 
-    // Reopen in-process on RealFs and verify every acked key survived exactly.
     let fs: Arc<dyn Storage> = Arc::new(RealFs::new());
     let db = Db::open_on(fs, dir, child_opts()).expect("reopen after kill");
     for i in 0..acked {
@@ -126,7 +111,6 @@ fn run_one_kill(dir: &Path, settle: Duration) -> u64 {
     acked
 }
 
-/// One SIGKILL mid-load: every acknowledged key must survive on real disk.
 #[test]
 fn sigkill_mid_load_preserves_acked_keys() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -135,8 +119,6 @@ fn sigkill_mid_load_preserves_acked_keys() {
     eprintln!("process-kill: verified {acked} acknowledged keys survived SIGKILL");
 }
 
-/// Kill, reopen, then relaunch and kill again against the same directory: the engine must recover cleanly
-/// and keep every acked key across repeated abrupt process deaths.
 #[test]
 fn repeated_sigkill_recovers_each_time() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -144,13 +126,10 @@ fn repeated_sigkill_recovers_each_time() {
 
     let mut high_water = 0u64;
     for _round in 0..3 {
-        // run_one_kill already verifies this round's acked prefix survived; here
-        // we also accumulate the high-water mark across rounds.
         let acked = run_one_kill(&dir, Duration::from_millis(250));
         high_water = high_water.max(acked);
     }
 
-    // Final reopen: every key ever acknowledged (across all rounds) is present.
     let fs: Arc<dyn Storage> = Arc::new(RealFs::new());
     let db = Db::open_on(fs, &dir, child_opts()).expect("final reopen");
     for i in 0..high_water {

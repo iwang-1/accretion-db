@@ -29,10 +29,8 @@ pub struct Options {
     /// Number of tables a tier accumulates before it is compacted down.
     pub tier_fanout: usize,
     /// Run size-tiered compaction on a background thread instead of inside the write that triggered
-    /// it. A flush then only writes its table and returns; the merge happens off the write path. If
-    /// tier 0 reaches [`L0_STOP_FACTOR`] times the fanout, a flush waits for the compactor to catch
-    /// up, bounding read amplification. Off by default: inline compaction is deterministic, which
-    /// the exhaustive crash sweep relies on.
+    /// it. Off by default: inline compaction is deterministic, which the exhaustive crash sweep
+    /// relies on.
     pub background_compaction: bool,
 }
 
@@ -62,8 +60,7 @@ pub enum DbError {
     Manifest(ManifestError),
     /// An error during a flush or compaction.
     Compaction(CompactionError),
-    /// A background compaction failed. The engine reports it on every later write and flush rather
-    /// than continuing to accumulate tables it can no longer merge.
+    /// A background compaction failed.
     BackgroundCompaction(String),
 }
 
@@ -108,8 +105,7 @@ pub type Result<T> = std::result::Result<T, DbError>;
 /// A group of puts and deletes applied by [`Db::write_batch`] as one unit.
 ///
 /// The whole batch is logged as a single WAL frame, so after a crash either every mutation in it is
-/// recovered or none is. Mutations apply in the order they were added: a later `put` or `delete` of
-/// the same key wins.
+/// recovered or none is.
 ///
 /// The guarantee is crash atomicity, not isolation: the engine has no snapshots, so a concurrent
 /// reader can observe a batch while it is being applied to the memtable.
@@ -148,8 +144,6 @@ impl WriteBatch {
     }
 }
 
-/// Write-path state guarded by the single-writer mutex. Kept behind its own lock so reads never contend
-/// with it.
 #[derive(Debug)]
 struct WriteState {
     next_seq: Seq,
@@ -157,8 +151,7 @@ struct WriteState {
     flush_pending: bool,
 }
 
-/// An embeddable lsm-tree key/value store. Cheaply shareable across threads: reads take no exclusive lock,
-/// and the write path is serialized internally.
+/// An embeddable lsm-tree key/value store.
 #[derive(Debug)]
 pub struct Db {
     storage: Arc<dyn Storage>,
@@ -194,7 +187,7 @@ impl Db {
         Db::open_on(storage, dir, options)
     }
 
-    /// Open a database backed by a fresh in-memory [`SimFs`] with the given seed —
+    /// Open a database backed by a fresh in-memory [`SimFs`] with the given seed -
     /// the harness constructor used by the crash suite and property tests.
     pub fn open_sim(dir: impl AsRef<Path>, seed: u64, options: Options) -> Result<Db> {
         let storage: Arc<dyn Storage> = Arc::new(SimFs::with_seed(seed));
@@ -249,21 +242,18 @@ impl Db {
         })
     }
 
-    /// Insert or overwrite `key` with `value`. Returns only once the configured
-    /// durability contract is met.
+    /// Insert or overwrite `key` with `value`.
     pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
         self.write(&[(key.to_vec(), ValueKind::Value(value.to_vec()))])
     }
 
-    /// Delete `key` (writing a tombstone). Returns only once the configured
-    /// durability contract is met.
+    /// Delete `key` (writing a tombstone).
     pub fn delete(&self, key: &[u8]) -> Result<()> {
         self.write(&[(key.to_vec(), ValueKind::Tombstone)])
     }
 
-    /// Apply every mutation in `batch` atomically with respect to crashes: after recovery, either all
-    /// of them are present or none is. Returns only once the configured durability contract is met
-    /// for the whole batch. An empty batch is a no-op.
+    /// Apply every mutation in `batch` atomically with respect to crashes: after recovery, either
+    /// all of them are present or none is.
     pub fn write_batch(&self, batch: &WriteBatch) -> Result<()> {
         if batch.is_empty() {
             return Ok(());
@@ -271,8 +261,6 @@ impl Db {
         self.write(&batch.ops)
     }
 
-    /// The shared write path for `put`, `delete`, and `write_batch`. `ops` is non-empty and receives
-    /// consecutive sequence numbers in order.
     fn write(&self, ops: &[(Vec<u8>, ValueKind)]) -> Result<()> {
         debug_assert!(!ops.is_empty());
         if let Some(c) = &self.compactor {
@@ -294,10 +282,7 @@ impl Db {
             seq
         };
 
-        // Phase 2: durably log the record with the lock released. On error, undo
-        // the in-flight mark so a waiting flush can still make progress. A single
-        // mutation keeps the original one-op record format; a batch is one record,
-        // so the WAL's per-frame CRC makes it all-or-nothing on recovery.
+        // Phase 2: durably log the record with the lock released.
         let record = match ops {
             [(key, kind)] => encode_record(first_seq, key, kind),
             _ => encode_batch(first_seq, ops),
@@ -309,7 +294,7 @@ impl Db {
             return Err(e.into());
         }
 
-        // Phase 3: the record is durable — apply to the memtable and re-take the
+        // Phase 3: the record is durable - apply to the memtable and re-take the
         // lock to clear the in-flight mark and possibly flush.
         for (i, (key, kind)) in ops.iter().enumerate() {
             self.memtables.insert_if_newer(
@@ -393,8 +378,7 @@ impl Db {
         })
     }
 
-    /// Force the active memtable to freeze and flush to a tier-0 SSTable, then
-    /// cascade compaction. A no-op if there is nothing buffered.
+    /// Force the active memtable to freeze and flush to a tier-0 SSTable, then cascade compaction.
     pub fn flush(&self) -> Result<()> {
         let ws = self.write.lock().expect("db write lock poisoned");
         self.flush_locked(ws)?;
@@ -406,8 +390,6 @@ impl Db {
         Ok(())
     }
 
-    /// Freeze the active memtable (if non-empty), flush every frozen table to a new tier-0 SSTable under
-    /// the manifest protocol, release the WAL, then run cascading compaction.
     fn flush_locked(&self, mut ws: std::sync::MutexGuard<'_, WriteState>) -> Result<()> {
         ws.flush_pending = true;
         while ws.in_flight > 0 {
@@ -422,16 +404,13 @@ impl Db {
         result
     }
 
-    /// The flush body, run only once the write path has quiesced (`in_flight == 0`) with `flush_pending`
-    /// set so no new writer can slip in.
     fn flush_quiesced(&self, ws: &WriteState) -> Result<()> {
         // Freeze whatever is buffered so the active table is empty while we flush.
         if self.memtables.active_bytes() > 0 {
             self.memtables.freeze();
         }
 
-        // Flush each frozen table oldest-first, installing a manifest version per
-        // table. Holding the write lock means no new frozen tables appear here.
+        // Flush each frozen table oldest-first, installing a manifest version per table.
         for frozen in self.memtables.frozen() {
             let id = self.manifest.alloc_table_id();
             let mut entries = frozen.snapshot();
@@ -463,8 +442,8 @@ impl Db {
             self.memtables.discard_frozen(&frozen);
         }
 
-        // Every buffered record is now durable in an SSTable: release the WAL so a
-        // future recovery does not replay already-flushed data. Active is empty.
+        // Every buffered record is now durable in an SSTable: release the WAL so a future recovery
+        // does not replay already-flushed data.
         self.wal.reset()?;
 
         match &self.compactor {
@@ -479,8 +458,8 @@ impl Db {
             Some(c) => {
                 c.request();
                 // Write stall: if tier 0 has piled up far past the fanout, wait (with the write
-                // path held) until the compactor brings it back under the limit — one tier-0 merge,
-                // not the whole cascade — so read amplification stays bounded.
+                // path held) until the compactor brings it back under the limit - one tier-0 merge,
+                // not the whole cascade - so read amplification stays bounded.
                 let limit = self.options.tier_fanout * L0_STOP_FACTOR;
                 if self.manifest.current().tier_len(0) >= limit {
                     c.wait_until(|| self.manifest.current().tier_len(0) < limit)?;
@@ -495,7 +474,6 @@ impl Db {
         self.manifest.current()
     }
 
-    /// Fetch (opening and caching if needed) the reader for table `meta`.
     fn reader_for(&self, meta: &TableMeta) -> Result<Arc<SsTableReader>> {
         if let Some(r) = self
             .readers
@@ -517,8 +495,7 @@ impl Db {
     }
 }
 
-/// A forward range scan: live `(key, value)` pairs in ascending key order. Backed by an owned snapshot of
-/// every source, so it holds no lock and outlives concurrent mutation.
+/// A forward range scan: live `(key, value)` pairs in ascending key order.
 pub struct Scan {
     inner: LiveIter,
 }
@@ -537,7 +514,6 @@ impl Iterator for Scan {
     }
 }
 
-/// Convert a stored SSTable [`Value`] into the in-memory [`InternalValue`].
 fn internal_of(seq: Seq, value: Value) -> InternalValue {
     match value {
         Value::Put(v) => InternalValue {
@@ -551,7 +527,6 @@ fn internal_of(seq: Seq, value: Value) -> InternalValue {
     }
 }
 
-/// Whether `key` sorts after the range's end, so a key-ordered walk can stop.
 fn past_end<R: RangeBounds<Vec<u8>>>(range: &R, key: &[u8]) -> bool {
     match range.end_bound() {
         Bound::Unbounded => false,
@@ -560,7 +535,6 @@ fn past_end<R: RangeBounds<Vec<u8>>>(range: &R, key: &[u8]) -> bool {
     }
 }
 
-/// Whether a table holding keys in `[meta.first_key, meta.last_key]` can contain any key in `range`.
 fn table_overlaps<R: RangeBounds<Vec<u8>>>(meta: &TableMeta, range: &R) -> bool {
     let starts_after_table = match range.start_bound() {
         Bound::Unbounded => false,
@@ -570,7 +544,6 @@ fn table_overlaps<R: RangeBounds<Vec<u8>>>(meta: &TableMeta, range: &R) -> bool 
     !starts_after_table && !past_end(range, &meta.first_key)
 }
 
-/// Whether `range` contains `key`, for any `RangeBounds<Vec<u8>>`.
 fn range_contains<R: RangeBounds<Vec<u8>>>(range: &R, key: &[u8]) -> bool {
     let after_start = match range.start_bound() {
         Bound::Unbounded => true,
@@ -585,7 +558,6 @@ fn range_contains<R: RangeBounds<Vec<u8>>>(range: &R, key: &[u8]) -> bool {
     after_start && before_end
 }
 
-/// Shared between the engine and its compaction thread.
 #[derive(Debug, Default)]
 struct CompactorState {
     /// A flush asked for a compaction pass that has not started yet.
@@ -598,9 +570,6 @@ struct CompactorState {
     error: Option<String>,
 }
 
-/// The background compaction thread for [`Options::background_compaction`]. Each pass runs the same
-/// size-tiered cascade as inline mode, through [`Manifest::install_with`], so it composes with
-/// concurrent flushes.
 #[derive(Debug)]
 struct Compactor {
     shared: Arc<(Mutex<CompactorState>, Condvar)>,
@@ -659,14 +628,12 @@ impl Compactor {
         }
     }
 
-    /// Ask for a compaction pass (no-op if one is already queued).
     fn request(&self) {
         let (lock, cv) = &*self.shared;
         lock.lock().expect("compactor lock poisoned").requested = true;
         cv.notify_all();
     }
 
-    /// Return the background failure, if any.
     fn check(&self) -> Result<()> {
         let st = self.shared.0.lock().expect("compactor lock poisoned");
         match &st.error {
@@ -675,8 +642,6 @@ impl Compactor {
         }
     }
 
-    /// Block until `ready` holds (re-checked after every compaction pass) or a background failure is
-    /// recorded, which is returned.
     fn wait_until(&self, ready: impl Fn() -> bool) -> Result<()> {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().expect("compactor lock poisoned");
@@ -694,7 +659,6 @@ impl Compactor {
         }
     }
 
-    /// Block until no pass is queued or running, then report any background failure.
     fn wait_idle(&self) -> Result<()> {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().expect("compactor lock poisoned");
@@ -734,7 +698,6 @@ const REC_TAG_DELETE: u8 = 0;
 const REC_TAG_PUT: u8 = 1;
 const REC_TAG_BATCH: u8 = 2;
 
-/// One decoded WAL record.
 struct Record {
     seq: Seq,
     key: Vec<u8>,
@@ -796,7 +759,6 @@ fn encode_batch(first_seq: Seq, ops: &[(Vec<u8>, ValueKind)]) -> Vec<u8> {
     buf
 }
 
-/// Decode one WAL payload into the mutations it carries, in seq order.
 fn decode_record(buf: &[u8]) -> Result<Vec<Record>> {
     let corrupt = |m: &str| DbError::SsTable(SsTableError::Corrupt(format!("wal record: {m}")));
     let mut pos = 0usize;
@@ -871,8 +833,8 @@ mod tests {
             .expect("open wal");
             assert!(recovered.records.is_empty());
 
-            // Concurrent writers can claim sequence numbers in one order and reach the WAL in another.
-            // Recovery must resolve by sequence, not by replay order.
+            // Concurrent writers can claim sequence numbers in one order and reach the WAL in
+            // another.
             wal.append(&encode_record(
                 2,
                 b"key",

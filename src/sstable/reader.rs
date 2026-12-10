@@ -11,8 +11,6 @@ use super::{
     FORMAT_VERSION,
 };
 
-/// One entry of the in-memory sparse index: the first key of a data block and
-/// where that block lives in the file.
 #[derive(Debug, Clone)]
 struct BlockHandle {
     first_key: Vec<u8>,
@@ -31,8 +29,8 @@ pub struct SsTableReader {
 }
 
 impl SsTableReader {
-    /// Open the SSTable at `path`, parsing and verifying its footer, sparse index, and Bloom filter.
-    /// Returns [`SsTableError::Corrupt`] if any of those structures fails its checksum or bounds checks.
+    /// Open the SSTable at `path`, parsing and verifying its footer, sparse index, and Bloom
+    /// filter.
     pub fn open(storage: Arc<dyn Storage>, path: &Path) -> Result<Self> {
         let file_len = storage.len(path)?;
         if file_len < FOOTER_SIZE as u64 {
@@ -89,13 +87,11 @@ impl SsTableReader {
     }
 
     /// Whether the Bloom filter believes `key` may be present (no block I/O).
-    /// A `false` here is a definitive absence.
     pub fn may_contain(&self, key: &[u8]) -> bool {
         self.bloom.contains(key)
     }
 
-    /// Look up `key`, returning its [`Entry`] (value + seq) if present. Consults the Bloom filter first,
-    /// then the single candidate block.
+    /// Look up `key`, returning its [`Entry`] (value + seq) if present.
     pub fn get(&self, key: &[u8]) -> Result<Option<Entry>> {
         if !self.bloom.contains(key) {
             return Ok(None);
@@ -112,8 +108,6 @@ impl SsTableReader {
         }
     }
 
-    /// Index of the block that could contain `key`: the last block whose
-    /// `first_key <= key`. `None` if `key` precedes the first block's first key.
     fn find_block(&self, key: &[u8]) -> Option<usize> {
         if self.index.is_empty() || key < self.index[0].first_key.as_slice() {
             return None;
@@ -125,7 +119,6 @@ impl SsTableReader {
         Some(p - 1)
     }
 
-    /// Fetch and decode data block `idx`, verifying its CRC.
     fn load_block(&self, idx: usize) -> Result<Vec<Entry>> {
         let h = &self.index[idx];
         let raw = read_exact(&*self.storage, &self.path, h.offset, h.len as usize)?;
@@ -139,8 +132,7 @@ impl SsTableReader {
     }
 
     /// A forward iterator in key order that skips, via the sparse index, every data block that ends
-    /// before `start`. It may still yield a few entries below `start` from the first block it loads, so
-    /// callers filter by range; it never skips an entry at or above `start`.
+    /// before `start`.
     pub fn iter_from(&self, start: std::ops::Bound<&[u8]>) -> SsTableIter<'_> {
         let block = match start {
             std::ops::Bound::Included(k) | std::ops::Bound::Excluded(k) => {
@@ -204,7 +196,6 @@ impl Iterator for SsTableIter<'_> {
     }
 }
 
-/// Read exactly `len` bytes at `offset`, erroring if the file is shorter.
 fn read_exact(storage: &dyn Storage, path: &Path, offset: u64, len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
     let n = storage.read_at(path, offset, &mut buf)?;
@@ -216,8 +207,6 @@ fn read_exact(storage: &dyn Storage, path: &Path, offset: u64, len: usize) -> Re
     Ok(buf)
 }
 
-/// Verify the trailing 4-byte CRC32 of a framed structure covers all prior
-/// bytes.
 fn verify_crc(buf: &[u8], what: &str) -> Result<()> {
     if buf.len() < 4 {
         return Err(SsTableError::Corrupt(format!("{what} too short for a crc")));
@@ -233,7 +222,6 @@ fn verify_crc(buf: &[u8], what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Bounds-check that `[offset, offset+len)` lies within `[0, limit)`.
 fn check_region(offset: u64, len: u32, limit: u64, what: &str) -> Result<()> {
     if offset.saturating_add(len as u64) > limit {
         return Err(SsTableError::Corrupt(format!(
@@ -243,7 +231,6 @@ fn check_region(offset: u64, len: u32, limit: u64, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Decode the sparse-index block body (CRC already stripped).
 fn decode_index(buf: &[u8]) -> Result<Vec<BlockHandle>> {
     let mut cur = Cursor::new(&buf[..buf.len() - 4]);
     let count = cur.u32()? as usize;
@@ -262,7 +249,6 @@ fn decode_index(buf: &[u8]) -> Result<Vec<BlockHandle>> {
     Ok(out)
 }
 
-/// Decode a data-block body (CRC already stripped) into its entries.
 fn decode_block(buf: &[u8]) -> Result<Vec<Entry>> {
     let mut cur = Cursor::new(buf);
     let mut out = Vec::new();
@@ -288,5 +274,4 @@ fn decode_block(buf: &[u8]) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-// A tiny compile-time nudge that BLOCK_SIZE stays reasonable relative to reads.
 const _: () = assert!(BLOCK_SIZE >= 512);

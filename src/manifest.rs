@@ -47,8 +47,7 @@ impl From<StorageError> for ManifestError {
     }
 }
 
-/// Immutable metadata describing one SSTable file on disk. The key range lets the read path skip a table
-/// whose `[first_key, last_key]` span cannot contain the sought key without opening the file.
+/// Immutable metadata describing one SSTable file on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableMeta {
     /// Unique file id; the on-disk filename is [`table_path`]`(dir, id)`.
@@ -62,8 +61,7 @@ pub struct TableMeta {
 }
 
 impl TableMeta {
-    /// Whether `key` falls within this table's stored key range. A `false` means
-    /// the table definitely does not contain `key` (no file access needed).
+    /// Whether `key` falls within this table's stored key range.
     pub fn key_in_range(&self, key: &[u8]) -> bool {
         key >= self.first_key.as_slice() && key <= self.last_key.as_slice()
     }
@@ -136,9 +134,8 @@ impl Version {
         v
     }
 
-    /// Derive a new version in which the tables `inputs` (all from tier `t`) are removed and the merged
-    /// `output`, if any, is appended to tier `t + 1`. Tables that reached tier `t` after the compaction
-    /// chose its inputs (a concurrent flush into tier 0) stay where they are, newer than the output.
+    /// Derive a new version in which the tables `inputs` (all from tier `t`) are removed and the
+    /// merged `output`, if any, is appended to tier `t + 1`.
     pub fn compacted_inputs(
         &self,
         t: usize,
@@ -162,7 +159,7 @@ impl Version {
     }
 
     /// Derive a new version in which every table of tier `t` is replaced by the single merged `output`
-    /// table placed at tier `t + 1` — the size-tiered compaction step.
+    /// table placed at tier `t + 1` - the size-tiered compaction step.
     pub fn compacted(&self, t: usize, output: TableMeta) -> Version {
         let mut v = self.clone();
         while v.tiers.len() <= t + 1 {
@@ -180,14 +177,12 @@ impl Version {
     }
 }
 
-/// The path of the SSTable file for `id` within database directory `dir`. The 20-digit zero-padded name
-/// sorts lexicographically the same as numerically, matching the WAL segment convention.
+/// The path of the SSTable file for `id` within database directory `dir`.
 pub fn table_path(dir: &Path, id: u64) -> PathBuf {
     dir.join(format!("{id:020}.sst"))
 }
 
-/// The crash-safe, versioned manifest handle. Holds the current [`Version`] plus every superseded version
-/// still pinned by a reader, and owns the atomic file-switch + GC protocol.
+/// The crash-safe, versioned manifest handle.
 #[derive(Debug)]
 pub struct Manifest {
     fs: Arc<dyn Storage>,
@@ -195,7 +190,7 @@ pub struct Manifest {
     inner: Mutex<Inner>,
     /// Serializes version changes so each one is computed from the version it replaces.
     install_lock: Mutex<()>,
-    /// Next table file id to hand out. Shared by flush and compaction, which may run concurrently.
+    /// Next table file id to hand out.
     next_table_id: AtomicU64,
 }
 
@@ -205,15 +200,12 @@ struct Inner {
     /// Superseded versions retained until no reader pins them.
     obsolete: Vec<Arc<Version>>,
     /// Table ids handed out by [`Manifest::alloc_table_id`] whose file may be on disk but which no
-    /// installed version names yet (a flush or compaction is still writing them). GC must not delete
-    /// these: with background compaction, one writer's install would otherwise delete the table the
-    /// other is still writing.
+    /// installed version names yet (a flush or compaction is still writing them).
     pending: BTreeSet<u64>,
 }
 
 impl Manifest {
-    /// Open the manifest in `dir`, creating a fresh empty one if none exists. A pre-existing `manifest` is
-    /// parsed and crc-verified; its version becomes current.
+    /// Open the manifest in `dir`, creating a fresh empty one if none exists.
     pub fn open(fs: Arc<dyn Storage>, dir: &Path) -> Result<Manifest> {
         let path = dir.join(MANIFEST_NAME);
         let current = if fs.open(&path).is_ok() {
@@ -239,11 +231,7 @@ impl Manifest {
             install_lock: Mutex::new(()),
             next_table_id,
         };
-        // Reclaim table files the recovered manifest does not name. A crash between writing a table and
-        // installing the manifest that names it can leave such a file on a real filesystem, which may
-        // persist a directory entry without an explicit directory sync. Its id is the one this manifest
-        // hands out next, so left in place it would make the next flush fail with AlreadyExists. Nothing
-        // can reference an unlisted table at open, so deleting it is safe.
+        // Reclaim table files the recovered manifest does not name.
         manifest.gc_files(false)?;
         Ok(manifest)
     }
@@ -253,16 +241,12 @@ impl Manifest {
         &self.dir
     }
 
-    /// Pin and return the current version. The returned `Arc` keeps every table
-    /// it names alive on disk until it is dropped.
+    /// Pin and return the current version.
     pub fn current(&self) -> Arc<Version> {
         Arc::clone(&self.inner.lock().expect("manifest poisoned").current)
     }
 
-    /// Reserve a table file id. Ids are never reused within a process, and every installed version
-    /// records an id past each table it names, so a reopened manifest resumes past them too.
-    /// The id stays protected from GC until a version naming it is installed or it is released with
-    /// [`Manifest::release_table_id`].
+    /// Reserve a table file id.
     pub fn alloc_table_id(&self) -> u64 {
         let mut inner = self.inner.lock().expect("manifest poisoned");
         let id = self.next_table_id.fetch_add(1, Ordering::Relaxed);
@@ -280,9 +264,7 @@ impl Manifest {
             .remove(&id);
     }
 
-    /// Durably install the version `change` derives from the current one. Version changes are
-    /// serialized, so a flush and a compaction running at the same time cannot overwrite each other:
-    /// each sees the other's result.
+    /// Durably install the version `change` derives from the current one.
     pub fn install_with(&self, change: impl FnOnce(&Version) -> Version) -> Result<Arc<Version>> {
         let _serial = self
             .install_lock
@@ -292,8 +274,8 @@ impl Manifest {
         self.install_unserialized(new)
     }
 
-    /// Durably install `new` as the current version, then delete any table file no longer referenced by a
-    /// live version. Prefer [`Manifest::install_with`] when another thread may also change the version.
+    /// Durably install `new` as the current version, then delete any table file no longer
+    /// referenced by a live version.
     pub fn install(&self, new: Version) -> Result<Arc<Version>> {
         let _serial = self
             .install_lock
@@ -309,7 +291,7 @@ impl Manifest {
         // 1. Persist the new manifest durably (tmp + sync_file + rename + sync_dir).
         write_manifest(&*self.fs, &self.dir, &new)?;
 
-        // 2. Swap it in, retiring the previous current for GC bookkeeping.
+        // 2.
         let new_arc = Arc::new(new);
         {
             let mut inner = self.inner.lock().expect("manifest poisoned");
@@ -320,22 +302,15 @@ impl Manifest {
             inner.obsolete.push(prev);
         }
 
-        // 3. GC: delete files unreferenced by any still-live version.
+        // 3.
         self.gc()?;
         Ok(new_arc)
     }
 
-    /// Delete SSTable files that no live version (current or a still-pinned
-    /// obsolete one) references. Called after every install; safe to call anytime.
     fn gc(&self) -> Result<()> {
         self.gc_files(true)
     }
 
-    /// Delete unreferenced table files. With `only_allocated`, files whose id was handed out after the
-    /// live set was computed are left alone: another thread may have allocated that id and be writing
-    /// the file between this snapshot and the directory listing below. Without it (at open, before
-    /// anything can allocate), every unreferenced table file is deleted, including an orphan under the
-    /// id the allocator will hand out next.
     fn gc_files(&self, only_allocated: bool) -> Result<()> {
         // Compute the set of ids still referenced, dropping obsolete versions
         // that no reader pins any more (strong_count == 1 means only our vec).
@@ -363,7 +338,7 @@ impl Manifest {
             if let Some(id) = parse_table_id(&entry) {
                 if id < allocated_below && !live_ids.contains(&id) {
                     // A crash before the sync_dir simply leaves the file to be
-                    // reclaimed by the next GC — deletion is idempotent.
+                    // reclaimed by the next GC - deletion is idempotent.
                     self.fs.delete(&entry)?;
                     deleted_any = true;
                 }
@@ -376,14 +351,12 @@ impl Manifest {
     }
 }
 
-/// Parse a `*.sst` file id from a full path, or `None` if it is not a table file.
 fn parse_table_id(path: &Path) -> Option<u64> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".sst")?;
     stem.parse::<u64>().ok()
 }
 
-/// Write `version` to `dir` durably via tmp + `sync_file` + `rename` + `sync_dir`.
 fn write_manifest(fs: &dyn Storage, dir: &Path, version: &Version) -> Result<()> {
     let tmp = dir.join(MANIFEST_TMP);
     let final_path = dir.join(MANIFEST_NAME);
@@ -398,9 +371,6 @@ fn write_manifest(fs: &dyn Storage, dir: &Path, version: &Version) -> Result<()>
     fs.sync_dir(dir)?;
     Ok(())
 }
-
-// Encoding Layout (all little-endian): magic u64, format u32, next_seq u64, next_table_id u64, num_tiers
-// u32, per tier: num_tables u32, per table: id u64, num_entries u64, first_len u32, first_key, last_len u32.
 
 fn put_u32(buf: &mut Vec<u8>, v: u32) {
     buf.extend_from_slice(&v.to_le_bytes());
@@ -434,7 +404,6 @@ fn encode_version(v: &Version) -> Vec<u8> {
     buf
 }
 
-/// A minimal bounds-checked reader over the manifest bytes.
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -590,7 +559,7 @@ mod tests {
         v = v.flushed(meta(1, b"a", b"z"), 1);
         v = v.flushed(meta(2, b"a", b"z"), 2);
         v = v.compacted(0, meta(3, b"a", b"z"));
-        // Now: tier 0 empty, tier 1 = [3]. Add a fresh flush to tier 0.
+        // Now: tier 0 empty, tier 1 = [3].
         v = v.flushed(meta(4, b"a", b"z"), 4);
         let order: Vec<u64> = v.tables_newest_first().iter().map(|t| t.id).collect();
         assert_eq!(order, vec![4, 3], "young tier first, high id first");

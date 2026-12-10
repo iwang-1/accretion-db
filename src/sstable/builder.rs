@@ -17,8 +17,7 @@ pub const DEFAULT_BITS_PER_KEY: usize = 10;
 pub(crate) const TAG_DELETE: u8 = 0;
 pub(crate) const TAG_PUT: u8 = 1;
 
-/// Size in bytes of the fixed-layout footer at the tail of every SSTable. `magic(8) + version(4) +
-/// index_off(8) + index_len(4) + bloom_off(8) + bloom_len(4) + num_entries(8) + crc(4)`.
+/// Size in bytes of the fixed-layout footer at the tail of every SSTable.
 pub(crate) const FOOTER_SIZE: usize = 48;
 
 /// Metadata about a finished SSTable, returned by [`finish`](SsTableBuilder::finish) for the caller (e.g.
@@ -67,8 +66,7 @@ struct IndexEntry {
 }
 
 impl SsTableBuilder {
-    /// Create a builder that writes to `path` on `storage`. `expected_keys` sizes the Bloom filter (see
-    /// [`BloomFilter::new`]); supplying the exact count from the flushing memtable makes the filter's fpr land on target.
+    /// Create a builder that writes to `path` on `storage`.
     pub fn new(
         storage: Arc<dyn Storage>,
         path: &Path,
@@ -90,8 +88,7 @@ impl SsTableBuilder {
         })
     }
 
-    /// Add one entry. Keys must arrive strictly increasing; a key `<=` the
-    /// previous one returns [`SsTableError::Unsorted`].
+    /// Add one entry.
     pub fn add(&mut self, key: &[u8], seq: u64, value: ValueRef<'_>) -> Result<()> {
         if let Some(prev) = &self.last_key {
             if key <= prev.as_slice() {
@@ -119,8 +116,6 @@ impl SsTableBuilder {
         Ok(())
     }
 
-    /// Seal the current data block: append its CRC, flush it to storage, and
-    /// record its sparse-index entry. A no-op if the block is empty.
     fn seal_block(&mut self) -> Result<()> {
         if self.block.is_empty() {
             return Ok(());
@@ -187,8 +182,7 @@ impl SsTableBuilder {
         self.storage.append(&self.path, &footer)?;
         self.offset += footer.len() as u64;
 
-        // One durability barrier for the whole file. Directory-entry durability
-        // (rename) is the manifest layer's responsibility.
+        // One durability barrier for the whole file.
         self.storage.sync_file(&self.path)?;
 
         Ok(SsTableSummary {
@@ -200,7 +194,6 @@ impl SsTableBuilder {
     }
 }
 
-/// Number of bytes [`encode_entry`] will write for this key/value.
 fn encoded_entry_len(key: &[u8], value: ValueRef<'_>) -> usize {
     // key_len(4) + key + seq(8) + tag(1) + [value_len(4) + value]
     let value_part = match value {
@@ -210,8 +203,6 @@ fn encoded_entry_len(key: &[u8], value: ValueRef<'_>) -> usize {
     4 + key.len() + 8 + 1 + value_part
 }
 
-/// Append one entry to `buf`:
-/// `[key_len u32][key][seq u64][tag u8]([value_len u32][value])`.
 fn encode_entry(buf: &mut Vec<u8>, key: &[u8], seq: u64, value: ValueRef<'_>) {
     put_u32(buf, key.len() as u32);
     buf.extend_from_slice(key);

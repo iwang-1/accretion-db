@@ -54,8 +54,6 @@ impl From<ManifestError> for CompactionError {
 /// Result alias for compaction operations.
 pub type Result<T> = std::result::Result<T, CompactionError>;
 
-/// Convert a stored SSTable [`Value`] into the in-memory [`InternalValue`] the
-/// merge iterator speaks.
 fn internal_of(seq: u64, value: Value) -> InternalValue {
     match value {
         Value::Put(v) => InternalValue {
@@ -69,7 +67,6 @@ fn internal_of(seq: u64, value: Value) -> InternalValue {
     }
 }
 
-/// Borrow an [`InternalValue`] as the [`ValueRef`] the builder consumes.
 fn value_ref(v: &InternalValue) -> ValueRef<'_> {
     match &v.kind {
         ValueKind::Value(bytes) => ValueRef::Put(bytes),
@@ -77,7 +74,6 @@ fn value_ref(v: &InternalValue) -> ValueRef<'_> {
     }
 }
 
-/// Read an entire SSTable into an owned, key-sorted vector of entries.
 fn read_all_entries(reader: &SsTableReader) -> Result<Vec<(Vec<u8>, InternalValue)>> {
     let mut out = Vec::with_capacity(reader.num_entries() as usize);
     for entry in reader.iter() {
@@ -119,8 +115,7 @@ where
     }
 
     let Some(first_key) = first_key else {
-        // Empty stream: drop the builder without finishing. The empty file it
-        // created is never installed and is reclaimed by manifest GC.
+        // Empty stream: drop the builder without finishing.
         return Ok(None);
     };
     let summary = builder.finish()?;
@@ -134,8 +129,6 @@ where
     }))
 }
 
-/// Whether compacting tier `t` produces the globally-oldest data, so a tombstone has nothing older left to
-/// shadow and may be physically dropped.
 fn output_is_bottom(version: &Version, t: usize) -> bool {
     (t + 1..version.num_tiers()).all(|i| version.tier_len(i) == 0)
 }
@@ -155,8 +148,6 @@ pub fn maybe_compact(
     Ok(true)
 }
 
-/// Merge every table of tier `t` into one new table in tier `t + 1` and install
-/// the resulting version.
 fn compact_tier(
     storage: &Arc<dyn Storage>,
     manifest: &Manifest,
@@ -203,10 +194,8 @@ fn compact_tier(
         manifest.release_table_id(out_id);
     }
 
-    // Install against the *current* version, not the snapshot the inputs came from: a flush may have
-    // added tables to tier 0 meanwhile, and they must survive. Only the input tables are removed. If the
-    // merge produced no live entries (everything was tombstoned away at the bottom tier) there is no
-    // output table.
+    // Install against the *current* version, not the snapshot the inputs came from: a flush may
+    // have added tables to tier 0 meanwhile, and they must survive.
     let input_ids: std::collections::BTreeSet<u64> = inputs.iter().map(|m| m.id).collect();
     manifest.install_with(|current| current.compacted_inputs(t, &input_ids, output))?;
     Ok(())
@@ -229,8 +218,6 @@ mod tests {
         InternalValue::tombstone(seq)
     }
 
-    /// Build a tier-0 table directly through the manifest, returning nothing —
-    /// helper for wiring up a compaction scenario.
     fn flush_table(
         storage: &Arc<dyn Storage>,
         manifest: &Manifest,
@@ -255,8 +242,6 @@ mod tests {
         SsTableReader::open(Arc::clone(storage), &table_path(manifest.dir(), id)).unwrap()
     }
 
-    /// Write a table file at `id` (without touching the manifest) and return its
-    /// meta, so a test can hand-assemble a multi-tier version.
     fn write_at(
         storage: &Arc<dyn Storage>,
         manifest: &Manifest,

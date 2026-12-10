@@ -12,16 +12,12 @@ use accretion_db::Durability;
 
 const DIR: &str = "/db";
 
-/// One logical mutation in a workload. Reads are not part of the crash workload
-/// (they issue no storage ops and cannot be lost); only mutations matter here.
 #[derive(Debug, Clone)]
 enum Op {
     Put(Vec<u8>, Vec<u8>),
     Delete(Vec<u8>),
 }
 
-/// The engine configuration used by the whole sweep: a tiny memtable and a small
-/// fanout so a modest workload genuinely crosses freeze → flush → compaction.
 fn opts(durability: Durability) -> Options {
     Options {
         durability,
@@ -34,8 +30,6 @@ fn opts(durability: Durability) -> Options {
 /// The reference model: the key→value map a prefix of ops produces.
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 
-/// Fold a prefix of ops into the key/value state it produces — the reference
-/// model. A `Put` sets, a `Delete` removes.
 fn model_fold(ops: &[Op]) -> Model {
     let mut m = BTreeMap::new();
     for op in ops {
@@ -51,15 +45,12 @@ fn model_fold(ops: &[Op]) -> Model {
     m
 }
 
-/// The key a mutation touches (for the "in-flight op may or may not have applied"
-/// allowance).
 fn op_key(op: &Op) -> &[u8] {
     match op {
         Op::Put(k, _) | Op::Delete(k) => k,
     }
 }
 
-/// Every key any op in the workload mentions.
 fn key_universe(ops: &[Op]) -> Vec<Vec<u8>> {
     let mut ks: Vec<Vec<u8>> = ops.iter().map(|o| op_key(o).to_vec()).collect();
     ks.sort();
@@ -67,8 +58,6 @@ fn key_universe(ops: &[Op]) -> Vec<Vec<u8>> {
     ks
 }
 
-/// Run `ops` against a freshly-opened engine on `fs`, recording into `acked` the number of ops that *fully
-/// returned* before any crash halted the workload.
 fn run_workload(fs: Arc<dyn Storage>, mode: Durability, ops: &[Op], acked: &AtomicUsize) {
     let db = Db::open_on(fs, Path::new(DIR), opts(mode)).expect("open db");
     for op in ops {
@@ -80,21 +69,16 @@ fn run_workload(fs: Arc<dyn Storage>, mode: Durability, ops: &[Op], acked: &Atom
     }
 }
 
-/// Verify the recovery invariant against the recovered filesystem.
 fn verify(fs: Arc<dyn Storage>, mode: Durability, ops: &[Op], acked: usize, _r: &CrashReport) {
-    // Reopen the engine on the post-crash image (no crash armed now).
     let db = Db::open_on(fs, Path::new(DIR), opts(mode)).expect("reopen after crash");
 
     let acked_model = model_fold(&ops[..acked]);
-    // The in-flight op, if the crash interrupted one, and the state it would
-    // produce if it happened to have applied.
     let maybe_model = if acked < ops.len() {
         Some((op_key(&ops[acked]).to_vec(), model_fold(&ops[..=acked])))
     } else {
         None
     };
 
-    // 1. Per-key bound + acked durability: every key resolves to an allowed value.
     for k in key_universe(ops) {
         let got = db.get(&k).expect("get");
         let acked_val = acked_model.get(&k).cloned();
@@ -111,8 +95,6 @@ fn verify(fs: Arc<dyn Storage>, mode: Durability, ops: &[Op], acked: usize, _r: 
         );
     }
 
-    // 2. Scan/get consistency: the scan is sorted, every pair it yields is a live key in the universe whose
-    // value matches a fresh `get`, and the set of keys the scan yields is exactly the set of universe keys `get` finds live.
     let scanned: Vec<(Vec<u8>, Vec<u8>)> = db.scan(..).expect("scan").collect();
     assert!(
         scanned.windows(2).all(|w| w[0].0 < w[1].0),
@@ -141,18 +123,14 @@ fn verify(fs: Arc<dyn Storage>, mode: Durability, ops: &[Op], acked: usize, _r: 
     }
 }
 
-/// The canonical crash workload: mixed puts, overwrites, and deletes over a small colliding key set, sized
-/// (with the 128-byte memtable) to force several flushes and at least one compaction.
 fn canonical_ops() -> Vec<Op> {
     let mut ops = Vec::new();
-    // Round 1: seed 12 distinct keys with 12-byte values → forces multiple freezes.
     for i in 0..12u32 {
         ops.push(Op::Put(
             format!("key{i:02}").into_bytes(),
             format!("val-round0-{i:02}").into_bytes(),
         ));
     }
-    // Round 2: overwrite half, delete a few → newest-wins + tombstones across tiers.
     for i in 0..12u32 {
         if i % 3 == 0 {
             ops.push(Op::Delete(format!("key{i:02}").into_bytes()));
@@ -163,8 +141,6 @@ fn canonical_ops() -> Vec<Op> {
             ));
         }
     }
-    // Round 3: re-put some deleted keys (resurrection) and add fresh ones →
-    // drives tier-0 past the fanout so a compaction cascade runs.
     for i in 0..12u32 {
         if i % 3 == 0 {
             ops.push(Op::Put(
@@ -186,8 +162,6 @@ mod exhaustive {
     /// The seeds swept at every crash point.
     const SEEDS: [u64; 4] = [1, 7, 42, 1234];
 
-    /// Count `N`: the exact number of mutating storage ops the canonical workload issues. Seed-independent
-    /// (the rng only fires at crash time), so any seed gives the same count.
     fn count_workload_ops(mode: Durability) -> u64 {
         let sim = Arc::new(SimFs::with_seed(0));
         let fs: Arc<dyn Storage> = sim.clone();
@@ -196,8 +170,6 @@ mod exhaustive {
         sim.op_count()
     }
 
-    /// Drive the whole sweep for one mode: for every crash point `i in 1..=N` and
-    /// every seed, crash after op `i`, reopen, and verify. Returns `N`.
     fn sweep(mode: Durability) -> u64 {
         let ops = canonical_ops();
         let n = count_workload_ops(mode);
@@ -231,8 +203,6 @@ mod exhaustive {
         sweep(Durability::GroupCommit);
     }
 
-    /// The workload must genuinely cross flush and compaction boundaries, or the sweep would not exercise
-    /// the paths it claims to.
     #[test]
     fn workload_forces_flushes_and_compaction() {
         let sim = Arc::new(SimFs::with_seed(0));
@@ -246,7 +216,6 @@ mod exhaustive {
         }
         db.flush().unwrap();
         let v = db.debug_version();
-        // ≥2 tiers means data was flushed (tier 0) and compacted down (tier 1+).
         assert!(
             v.num_tiers() >= 2,
             "expected a compaction to build ≥2 tiers, got {} tier(s)",
@@ -254,8 +223,6 @@ mod exhaustive {
         );
     }
 
-    /// Emit the distinct-crash-point count and the variant multiplier for
-    /// RESULTS.md. Not an assertion — a reporting harness.
     #[test]
     fn reports_crash_point_count() {
         let n = count_workload_ops(Durability::Always);
@@ -268,8 +235,6 @@ mod exhaustive {
     }
 }
 
-/// Property-based random crash schedules: an arbitrary op sequence, crashed at an arbitrary point, in an
-/// arbitrary durable mode, must recover with zero acknowledged-write loss. proptest shrinks any failure to a.
 mod schedules {
     use super::*;
     use proptest::prelude::*;
@@ -278,15 +243,12 @@ mod schedules {
 
     fn crash_proptest_config() -> ProptestConfig {
         let mut config = ProptestConfig::with_cases(160);
-        // Integration tests are outside `src`, so avoid SourceParallel's
-        // lib.rs/main.rs ancestor lookup and persist beside this source file.
         config.failure_persistence = Some(Box::new(FileFailurePersistence::WithSource(
             "proptest-regressions",
         )));
         config
     }
 
-    /// A small colliding key alphabet so puts, overwrites, and deletes of the same key interleave often.
     fn key_strategy() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(b'a'..=b'd', 1..=2)
     }
@@ -299,8 +261,6 @@ mod schedules {
         ]
     }
 
-    /// Map a bool onto a durable mode. `OsBuffered` is excluded: it makes no crash-durability promise, so
-    /// "acked ⇒ survives" — the property under test — does not apply to it.
     fn durable_mode(pick: bool) -> Durability {
         if pick {
             Durability::Always
@@ -309,8 +269,6 @@ mod schedules {
         }
     }
 
-    /// Count the mutating storage ops `ops` issues in `mode`, so a crash fraction
-    /// can be mapped onto a concrete op index.
     fn count_ops(mode: Durability, ops: &[Op]) -> u64 {
         let sim = Arc::new(SimFs::with_seed(0));
         let fs: Arc<dyn Storage> = sim.clone();
@@ -320,8 +278,6 @@ mod schedules {
     }
 
     proptest! {
-        // Modest case count keeps the whole file CI-fast while still exploring
-        // thousands of distinct (sequence, crash-point, mode) schedules.
         #![proptest_config(crash_proptest_config())]
 
         #[test]
@@ -333,7 +289,6 @@ mod schedules {
         ) {
             let mode = durable_mode(mode_pick);
 
-            // Map the fraction onto a concrete crash op in 1..=N.
             let n = count_ops(mode, &ops);
             let crash_at = ((n as f64 * crash_frac) as u64).clamp(1, n.max(1));
 
@@ -345,8 +300,6 @@ mod schedules {
                 seed,
                 crash_at,
                 move |fs| run_workload(fs, mode, &ops_body, &acked_body),
-                // Plain assertions inside the verifier: a panic here is caught by proptest and shrunk.
-                // (`prop_assert!` is unavailable — the verifier closure returns `()`, not a `TestCaseResult`.)
                 move |fs, report| {
                     verify(fs, mode, &ops_verify, acked.load(Ordering::SeqCst), report)
                 },
@@ -355,15 +308,11 @@ mod schedules {
     }
 }
 
-/// Fixed-seed regression corpus: named, deterministic crash schedules pinning the specific boundaries the
-/// recovery invariant most depends on.
 mod regressions {
     use super::*;
 
     const TEAR_SEEDS: [u64; 4] = [1, 7, 42, 1234];
 
-    /// Sweep every crash point of `ops` in `mode` across all tear seeds, verifying
-    /// the recovery invariant each time.
     fn sweep_ops(mode: Durability, ops: &[Op]) {
         let sim = Arc::new(SimFs::with_seed(0));
         let fs: Arc<dyn Storage> = sim.clone();
@@ -400,11 +349,8 @@ mod regressions {
         [Durability::Always, Durability::GroupCommit]
     }
 
-    /// Overwrite-then-delete-then-resurrect a single key with enough volume to force flushes between the
-    /// versions: a crash at any op must never resurrect a deleted value nor lose the final live one when it was acked.
     #[test]
     fn resurrection_across_flush() {
-        // 20-byte values with a 128-byte memtable flush every ~5 writes.
         let mut ops = vec![put("k", "first-value-padding")];
         for i in 0..8 {
             ops.push(put(&format!("f{i}"), "filler-value-padding"));
@@ -419,11 +365,9 @@ mod regressions {
         }
     }
 
-    /// A delete of a key that already lives in a lower tier, with a compaction in between.
     #[test]
     fn tombstone_shadow_through_compaction() {
         let mut ops = Vec::new();
-        // Fill enough to build tiers and trigger a compaction (fanout 4).
         for round in 0..6 {
             for i in 0..4 {
                 ops.push(put(&format!("k{i}"), &format!("r{round}-value-pad")));
@@ -438,8 +382,6 @@ mod regressions {
         }
     }
 
-    /// A pure-delete-heavy schedule: many keys created then deleted, crashing at every point.
-    /// Deleted-and-acked keys must stay absent; live-and-acked keys must stay present.
     #[test]
     fn delete_heavy_schedule() {
         let mut ops = Vec::new();
@@ -457,14 +399,10 @@ mod regressions {
     }
 }
 
-/// Crash atomicity of `WriteBatch`: at every crash point, the recovered database must equal the state of
-/// every acknowledged batch, or that state plus the *whole* in-flight batch — never part of a batch.
 mod batches {
     use super::*;
     use accretion_db::WriteBatch;
 
-    /// The canonical ops grouped into batches of varying size (1 to 5), so batches straddle memtable
-    /// freezes, flushes, and the compaction the canonical workload triggers.
     fn canonical_batches() -> Vec<Vec<Op>> {
         let ops = canonical_ops();
         let sizes = [3usize, 1, 4, 2, 5];
@@ -500,7 +438,6 @@ mod batches {
         }
     }
 
-    /// The value of every universe key under `model`.
     fn project(model: &Model, universe: &[Vec<u8>]) -> Vec<Option<Vec<u8>>> {
         universe.iter().map(|k| model.get(k).cloned()).collect()
     }
@@ -570,7 +507,6 @@ mod batches {
         sweep(Durability::GroupCommit);
     }
 
-    /// Emit the batch sweep's crash-point count for the README. Not an assertion.
     #[test]
     fn reports_batch_crash_point_count() {
         let n = count_batch_ops(Durability::Always);
@@ -582,10 +518,6 @@ mod batches {
     }
 }
 
-/// Recovery must leave the engine writable, not just readable: after a crash at any point, reopening
-/// and writing enough to flush and compact again must succeed. (A crash between writing a table file and
-/// installing the manifest that names it leaves an orphan file under an id the recovered manifest will
-/// hand out again.)
 mod writable_after_recovery {
     use super::*;
 
@@ -637,10 +569,6 @@ mod writable_after_recovery {
     }
 }
 
-/// A real filesystem may persist a file's directory entry without an explicit directory sync (ext4's
-/// journal commits metadata on its own schedule), which `SimFs` does not model: it always reverts an
-/// unsynced create. So a crash after a flush writes and syncs an SSTable but before the manifest names
-/// it can leave that file behind on real hardware, under the id the recovered manifest hands out next.
 mod orphan_table_after_crash {
     use super::*;
     use accretion_db::manifest::table_path;
@@ -658,7 +586,6 @@ mod orphan_table_after_crash {
             }
             db.flush().unwrap();
         }
-        // Plant the orphan a crashed flush would leave: a durable file at the next table id.
         let next_id = {
             let db =
                 Db::open_on(Arc::clone(&fs), Path::new(DIR), opts(Durability::Always)).unwrap();
@@ -683,10 +610,6 @@ mod orphan_table_after_crash {
     }
 }
 
-/// The acked-write invariant with background compaction on. A compaction thread interleaves its
-/// storage ops with the writer's, so op order (and so what each crash point interrupts) varies between
-/// runs: this sweeps every op index of one counted run, under every seed, and checks the same
-/// zero-acknowledged-write-loss invariant as the deterministic sweep on each recovered image.
 mod background_compaction {
     use super::*;
 
@@ -706,7 +629,6 @@ mod background_compaction {
             }
             acked.fetch_add(1, Ordering::SeqCst);
         }
-        // Settle background compaction so the last merges are also exposed to the crash point.
         db.flush().expect("flush");
     }
 

@@ -5,13 +5,10 @@ use std::path::Path;
 use crate::kv::KvBench;
 use crate::BenchResult;
 
-/// Shared sled opener: one config knob (`flush_every_ms`) differs per mode.
 fn open_sled(dir: &Path, flush_every_ms: Option<u64>) -> BenchResult<sled::Db> {
     let db = sled::Config::new()
         .path(dir)
         .flush_every_ms(flush_every_ms)
-        // Modest fixed cache so results reflect the engine, not a giant RAM
-        // cache; documented in RESULTS.md alongside accretion's memtable size.
         .cache_capacity(64 * 1024 * 1024)
         .open()
         .map_err(|e| boxed(format!("sled open: {e}")))?;
@@ -43,7 +40,6 @@ impl KvBench for SledDurable {
         self.db
             .insert(key, value)
             .map_err(|e| boxed(format!("sled insert: {e}")))?;
-        // The durability barrier: matches accretion Always's per-write fsync.
         self.db
             .flush()
             .map_err(|e| boxed(format!("sled flush: {e}")))?;
@@ -97,7 +93,6 @@ impl KvBench for SledBuffered {
     }
 
     fn put(&self, key: &[u8], value: &[u8]) -> BenchResult<()> {
-        // No flush: ack after buffered insert, matching accretion OsBuffered.
         self.db
             .insert(key, value)
             .map_err(|e| boxed(format!("sled insert: {e}")))?;
@@ -122,8 +117,6 @@ impl KvBench for SledBuffered {
     }
 
     fn flush(&self) -> BenchResult<()> {
-        // Only called at phase boundaries (fill -> read); a real flush here makes
-        // the fill queryable without changing the per-write buffered timing.
         self.db
             .flush()
             .map_err(|e| boxed(format!("sled flush: {e}")))?;

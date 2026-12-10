@@ -1,5 +1,5 @@
 //! The storage seam: a single narrow trait ([`Storage`]) that the entire LSM engine is written against,
-//! plus two implementations — [`RealFs`] (the real filesystem) and [`SimFs`]
+//! plus two implementations - [`RealFs`] (the real filesystem) and [`SimFs`]
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,7 @@ pub use sim::{CrashReport, SimConfig, SimFs, TearMode};
 /// Result alias for storage operations.
 pub type StorageResult<T> = Result<T, StorageError>;
 
-/// Errors returned by a [`Storage`] backend. The variants are deliberately backend-agnostic so that `SimFs`
-/// and `RealFs` surface the same failure modes to the engine.
+/// Errors returned by a [`Storage`] backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageError {
     /// The named path does not exist.
@@ -61,47 +60,27 @@ impl fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
-/// A flat, path-addressed, append-mostly file namespace with explicit durability barriers. All methods take
-/// `&self`; a backend is shared as `Arc<dyn Storage>` and must be `Send + Sync`.
+/// A flat, path-addressed, append-mostly file namespace with explicit durability barriers.
 pub trait Storage: Send + Sync + fmt::Debug {
-    /// Create a new, empty file at `path`. Returns [`StorageError::AlreadyExists`] if the path is already
-    /// present.
     fn create(&self, path: &Path) -> StorageResult<()>;
 
-    /// Assert that a file exists at `path`, returning [`StorageError::NotFound`] otherwise.
     fn open(&self, path: &Path) -> StorageResult<()>;
 
-    /// Append `data` to the end of `path` and return the byte offset at which the appended data begins
-    /// (i.e. the file length prior to the append).
     fn append(&self, path: &Path, data: &[u8]) -> StorageResult<u64>;
 
-    /// Overwrite `data.len()` bytes at `offset` within `path`.
     fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> StorageResult<()>;
 
-    /// Read into `buf` starting at `offset`, returning the number of bytes read (which may be short at
-    /// end-of-file).
     fn read_at(&self, path: &Path, offset: u64, buf: &mut [u8]) -> StorageResult<usize>;
 
-    /// Flush and make durable every buffered byte range of `path`. After this returns, the current live
-    /// inode's bytes are durable.
     fn sync_file(&self, path: &Path) -> StorageResult<()>;
 
-    /// Make durable the directory-entry changes (creates, deletes, renames) that have occurred under
-    /// directory `dir`.
     fn sync_dir(&self, dir: &Path) -> StorageResult<()>;
 
-    /// Atomically rename `from` to `to`, replacing `to` if it exists. The rename is visible immediately but
-    /// *volatile* until the affected parent directory is synced (see [`sync_dir`](Storage::sync_dir)).
     fn rename(&self, from: &Path, to: &Path) -> StorageResult<()>;
 
-    /// Remove the file at `path`. Volatile until a `sync_dir` on the parent.
     fn delete(&self, path: &Path) -> StorageResult<()>;
 
-    /// List the immediate children (files) of directory `dir`. Entries are returned as full paths (prefixed
-    /// by `dir`) in sorted order for determinism.
     fn list(&self, dir: &Path) -> StorageResult<Vec<PathBuf>>;
 
-    /// Return the current length of `path` in bytes (including buffered
-    /// appends).
     fn len(&self, path: &Path) -> StorageResult<u64>;
 }

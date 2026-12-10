@@ -37,7 +37,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Open the database and write acked keys forever, announcing each durable put.
 fn write_loop(dir: &str) -> ExitCode {
     let opts = Options {
         durability: Durability::Always,
@@ -53,8 +52,6 @@ fn write_loop(dir: &str) -> ExitCode {
         }
     };
 
-    // Announce acked indices on a buffered stdout that we flush every write, so the parent sees an index
-    // only once its put is durable — and never loses a line to buffering when the sigkill lands.
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let mut i: u64 = 0;
@@ -63,17 +60,13 @@ fn write_loop(dir: &str) -> ExitCode {
             eprintln!("put {i} failed: {e}");
             return ExitCode::FAILURE;
         }
-        // The put returned ⇒ record i is durable. Tell the parent.
         if writeln!(out, "{i}").is_err() || out.flush().is_err() {
-            // Parent closed the pipe (it is about to kill us): stop cleanly.
             return ExitCode::SUCCESS;
         }
         i += 1;
     }
 }
 
-/// Reopen and print the value of every present key `0..`, stopping at the first
-/// gap. Manual-debugging aid; the test verifies in-process instead.
 fn verify(dir: &str) -> ExitCode {
     let opts = Options {
         durability: Durability::Always,

@@ -50,8 +50,6 @@ impl PhaseReport {
     }
 }
 
-/// Split `n` items into `workers` contiguous, near-equal chunks (as index
-/// ranges). The last chunk absorbs the remainder.
 fn partition(n: usize, workers: usize) -> Vec<(usize, usize)> {
     let workers = workers.max(1);
     let base = n / workers;
@@ -65,7 +63,6 @@ fn partition(n: usize, workers: usize) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Merge per-worker histograms into one.
 fn merge_hists(hists: Vec<Histogram>) -> Histogram {
     let total: usize = hists.iter().map(|h| h.len()).sum();
     let mut merged = Histogram::with_capacity(total);
@@ -77,8 +74,7 @@ fn merge_hists(hists: Vec<Histogram>) -> Histogram {
     merged
 }
 
-/// Run the fill phase: write every index in the generated order, timing each `put`. The generated order is
-/// a pure function of `(order, n, seed)`, so concurrency only changes *who* writes an index, never *which* bytes.
+/// Run the fill phase: write every index in the generated order, timing each `put`.
 pub fn run_fill<K>(
     engine: &Arc<K>,
     order: FillOrder,
@@ -125,8 +121,7 @@ where
     Ok(finish(phase, engine.label(), concurrency, secs, hists))
 }
 
-/// Run the point-read phase: look up `count` random keys, timing each `get`. Verifies each present value
-/// matches the deterministic expected bytes so a silently-wrong read cannot masquerade as fast.
+/// Run the point-read phase: look up `count` random keys, timing each `get`.
 pub fn run_point_read<K>(
     engine: &Arc<K>,
     n: u64,
@@ -191,8 +186,6 @@ pub fn run_scan<K>(
 where
     K: KvBench + Send + Sync + 'static,
 {
-    // Scans are measured single-threaded: a scan is a heavy, long operation and
-    // the metric of interest is per-scan latency + pairs/sec, not lock contention.
     let starts = workload::read_indices(n.saturating_sub(window).max(1), count, seed);
 
     let start = Instant::now();
@@ -208,13 +201,10 @@ where
     let secs = start.elapsed().as_secs_f64();
 
     let mut report = finish("scan", engine.label(), 1, secs, vec![hist]);
-    // For scans, "ops" is more informative as pairs visited; keep ops = scans and
-    // let the caller read throughput as scans/sec. Record pairs in the phase name.
     report.phase = format!("scan(≈{} pairs)", total_pairs);
     Ok(report)
 }
 
-/// Assemble a [`PhaseReport`] from per-worker histograms and elapsed time.
 fn finish(
     phase: &str,
     engine: String,

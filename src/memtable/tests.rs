@@ -42,7 +42,6 @@ fn overwrite_does_not_double_count_bytes() {
     mt.insert(k("key"), InternalValue::value(1, vec![0u8; 100]));
     let after_first = mt.approx_bytes();
     mt.insert(k("key"), InternalValue::value(2, vec![0u8; 100]));
-    // Same key, same-size value: byte count must be unchanged, not doubled.
     assert_eq!(mt.approx_bytes(), after_first);
     assert_eq!(mt.len(), 1);
 }
@@ -66,19 +65,15 @@ fn freeze_moves_active_and_installs_empty() {
 
     assert_eq!(frozen.len(), 2);
     assert_eq!(set.frozen_count(), 1);
-    // New active table is empty, so its byte accounting resets.
     assert_eq!(set.active_bytes(), 0);
-    // But reads still see the frozen data.
     assert_eq!(set.get(b"a").unwrap().as_value(), Some(&b"one"[..]));
 }
 
 #[test]
 fn reads_span_active_and_frozen_newest_first() {
     let set = MemtableSet::new(1 << 20);
-    // Old version goes to a table we then freeze.
     set.insert(k("x"), InternalValue::value(1, "old"));
     set.freeze();
-    // New version lands in the fresh active table.
     set.insert(k("x"), InternalValue::value(9, "new"));
 
     let got = set.get(b"x").expect("present");
@@ -88,16 +83,12 @@ fn reads_span_active_and_frozen_newest_first() {
 
 #[test]
 fn frozen_read_guarantee_survives_across_freeze_boundary() {
-    // Models the flush window: a key written before a freeze must remain
-    // readable from the frozen list until it is explicitly discarded.
     let set = MemtableSet::new(1 << 20);
     set.insert(k("k"), InternalValue::value(3, "v"));
     let frozen = set.freeze();
 
-    // Mid-flush: still readable.
     assert_eq!(set.get(b"k").unwrap().as_value(), Some(&b"v"[..]));
 
-    // Flush completed -> discard. (In the engine the SSTable now covers it.)
     set.discard_frozen(&frozen);
     assert_eq!(set.frozen_count(), 0);
     assert!(set.get(b"k").is_none(), "discarded frozen data is gone");
@@ -114,14 +105,12 @@ fn discard_frozen_removes_only_the_named_table() {
 
     set.discard_frozen(&first);
     assert_eq!(set.frozen_count(), 1);
-    // The other frozen table's data is untouched.
     assert_eq!(set.get(b"b").unwrap().as_value(), Some(&b"b"[..]));
     assert!(set.get(b"a").is_none());
 }
 
 #[test]
 fn freeze_if_full_respects_threshold() {
-    // Threshold small enough that a single fat value trips it.
     let set = MemtableSet::new(64);
     set.insert(k("small"), InternalValue::value(1, vec![0u8; 4]));
     assert!(set.freeze_if_full().is_none(), "not full yet");
@@ -140,7 +129,6 @@ fn scan_iters_yields_one_source_per_table() {
     set.insert(k("a"), InternalValue::value(1, "a"));
     set.freeze();
     set.insert(k("b"), InternalValue::value(2, "b"));
-    // active + 1 frozen = 2 sources.
     assert_eq!(set.full_iters().len(), 2);
 }
 
@@ -155,8 +143,6 @@ fn range_snapshot_is_bounded_and_sorted() {
     assert_eq!(keys, vec![k("b"), k("c")]);
 }
 
-/// Freeze racing a swarm of concurrent readers: readers that keep querying a key written before any freeze
-/// must never observe it as missing, no matter where the freeze lands relative to their reads.
 #[test]
 fn concurrent_readers_never_miss_key_across_freeze() {
     let set = Arc::new(MemtableSet::new(1 << 30)); // never auto-freezes
@@ -183,7 +169,6 @@ fn concurrent_readers_never_miss_key_across_freeze() {
         }));
     }
 
-    // Freeze repeatedly while readers hammer the set.
     for _ in 0..1000 {
         set.freeze();
     }
@@ -199,8 +184,6 @@ fn concurrent_readers_never_miss_key_across_freeze() {
     );
 }
 
-/// Concurrent writers plus a freezing thread: after everything joins, every key each writer acknowledged
-/// must be resolvable.
 #[test]
 fn concurrent_writers_and_freezer_lose_nothing() {
     let set = Arc::new(MemtableSet::new(1 << 30));
@@ -217,7 +200,6 @@ fn concurrent_writers_and_freezer_lose_nothing() {
             }
         }));
     }
-    // A freezer thread churns the active/frozen split during the writes.
     let freezer = {
         let set = Arc::clone(&set);
         thread::spawn(move || {

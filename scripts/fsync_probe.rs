@@ -141,7 +141,6 @@ fn run(cfg: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Measure the cost of fsync'ing a *directory* handle.
 fn probe_dir_fsync(dir: &Path, iters: usize) -> std::io::Result<Option<Vec<u64>>> {
     let subdir = dir.join(format!(
         "accretion_fsync_probe_dir_{}",
@@ -220,12 +219,10 @@ fn print_row(label: &str, samples: &mut [u64]) {
     );
 }
 
-/// Wrap a nanosecond count as a `Duration` for uniform formatting.
 fn min_ns(ns: u64) -> Duration {
     Duration::from_nanos(ns)
 }
 
-/// Nearest-rank percentile over a slice of nanosecond samples. Sorts in place.
 fn percentile(samples: &mut [u64], pct: f64) -> u64 {
     if samples.is_empty() {
         return 0;
@@ -245,7 +242,6 @@ fn fmt_dur(d: Duration) -> String {
     }
 }
 
-/// Durable writes/sec implied by a per-write fsync of `ns` nanoseconds.
 fn ops_per_sec(ns: u64) -> u64 {
     if ns == 0 {
         return 0;

@@ -9,7 +9,7 @@ pub struct Histogram {
 
 impl Histogram {
     /// A histogram pre-sized for `expected` samples (avoids reallocations on the
-    /// hot path — allocation noise would pollute the latency it is measuring).
+    /// hot path - allocation noise would pollute the latency it is measuring).
     pub fn with_capacity(expected: usize) -> Self {
         Histogram {
             samples: Vec::with_capacity(expected),
@@ -29,14 +29,13 @@ impl Histogram {
         self.samples.len()
     }
 
-    /// The raw samples (nanoseconds), in insertion order — used to merge
+    /// The raw samples (nanoseconds), in insertion order - used to merge
     /// per-worker histograms into one aggregate.
     pub fn samples_slice(&self) -> &[u64] {
         &self.samples
     }
 
-    /// Whether no samples were recorded. (Kept as the conventional companion to
-    /// [`len`](Self::len); used by tests and required by `clippy`.)
+    /// Whether no samples were recorded.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.samples.is_empty()
@@ -56,7 +55,6 @@ impl Histogram {
         }
         self.ensure_sorted();
         let q = q.clamp(0.0, 1.0);
-        // Nearest-rank: rank = ceil(q * n), clamped to [1, n], 1-based.
         let n = self.samples.len();
         let rank = (q * n as f64).ceil() as usize;
         let idx = rank.clamp(1, n) - 1;
@@ -128,15 +126,11 @@ mod tests {
     #[test]
     fn nearest_rank_percentiles() {
         let mut h = Histogram::with_capacity(100);
-        // 1..=100 nanoseconds.
         for v in 1..=100u64 {
             h.record(v);
         }
-        // Nearest-rank: p50 -> rank ceil(0.5*100)=50 -> value 50.
         assert_eq!(h.quantile(0.50), 50);
-        // p99 -> rank 99 -> value 99.
         assert_eq!(h.quantile(0.99), 99);
-        // p100 -> rank 100 -> value 100 (max).
         assert_eq!(h.quantile(1.0), 100);
         assert_eq!(h.min(), 1);
         assert_eq!(h.max(), 100);
@@ -159,7 +153,6 @@ mod tests {
         h.record(10);
         h.record(5);
         assert_eq!(h.min(), 5);
-        // A late, smaller sample must still be reflected.
         h.record(1);
         assert_eq!(h.min(), 1);
         assert_eq!(h.max(), 10);

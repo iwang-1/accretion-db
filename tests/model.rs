@@ -11,19 +11,15 @@ use accretion_db::db::{Db, Options};
 use accretion_db::storage::{SimFs, Storage};
 use accretion_db::Durability;
 
-/// One operation in a generated workload.
 #[derive(Debug, Clone)]
 enum Op {
     Put(Vec<u8>, Vec<u8>),
     Delete(Vec<u8>),
     Flush,
-    /// Read back a key (may or may not be present) — checked against the model.
     Get(Vec<u8>),
-    /// A bounded forward scan — checked against the model.
     Scan(Vec<u8>, Vec<u8>),
 }
 
-/// Keys are drawn from a small alphabet so puts, overwrites, and deletes collide often.
 fn key_strategy() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(b'a'..=b'e', 1..=3)
 }
@@ -53,14 +49,10 @@ fn modes() -> [Durability; 3] {
     ]
 }
 
-/// Apply `ops` to a fresh engine (in `mode`) and an in-memory `BTreeMap` model,
-/// asserting the two agree on every read and scan.
 fn run_against_model(ops: &[Op], mode: Durability, seed: u64) {
     run_against_model_with(ops, mode, seed, false);
 }
 
-/// As [`run_against_model`], choosing inline or background compaction. With background compaction,
-/// merges run on another thread while the ops execute, so reads and scans race real compactions.
 fn run_against_model_with(ops: &[Op], mode: Durability, seed: u64, background: bool) {
     let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(seed));
     let opts = Options {
@@ -104,8 +96,6 @@ fn run_against_model_with(ops: &[Op], mode: Durability, seed: u64, background: b
         }
     }
 
-    // Final full-database cross-check: every model key resolves to its value, and
-    // a full scan reproduces the model exactly.
     for (k, v) in &model {
         assert_eq!(
             db.get(k).expect("final get").as_ref(),
@@ -120,8 +110,6 @@ fn run_against_model_with(ops: &[Op], mode: Durability, seed: u64, background: b
 }
 
 proptest! {
-    // Kept modest per-mode so the whole matrix (x3 modes) stays CI-fast while
-    // still exploring thousands of ops each.
     #![proptest_config(ProptestConfig::with_cases(96))]
 
     #[test]
@@ -145,7 +133,6 @@ proptest! {
     }
 }
 
-/// A fixed regression: overwrite then delete then re-put a key across a flush, in every mode.
 #[test]
 fn resurrection_across_flush_all_modes() {
     let ops = vec![

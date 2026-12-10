@@ -7,8 +7,7 @@ pub(crate) const CRC_SZ: usize = 4;
 /// Total per-record framing overhead (length + CRC).
 pub(crate) const HEADER_SZ: usize = LEN_SZ + CRC_SZ;
 
-/// Encode `payload` into a complete crc-framed record ready to append. The returned buffer is `HEADER_SZ +
-/// payload.len()` bytes.
+/// Encode `payload` into a complete crc-framed record ready to append.
 pub(crate) fn encode(payload: &[u8]) -> Vec<u8> {
     let crc = crc32fast::hash(payload);
     let mut frame = Vec::with_capacity(HEADER_SZ + payload.len());
@@ -39,8 +38,7 @@ pub(crate) enum FrameError {
     BadCrc,
 }
 
-/// Attempt to decode one frame from `buf` starting at `offset`. Returns [`FrameError::Truncated`] if the
-/// header or payload extends past the end of `buf`, and [`FrameError::BadCrc`] if the payload's CRC does not verify.
+/// Attempt to decode one frame from `buf` starting at `offset`.
 pub(crate) fn decode(buf: &[u8], offset: usize) -> Result<DecodedFrame, FrameError> {
     let header_end = offset.checked_add(HEADER_SZ).ok_or(FrameError::Truncated)?;
     if header_end > buf.len() {

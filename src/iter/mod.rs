@@ -11,12 +11,9 @@ mod proptests;
 #[cfg(test)]
 mod tests;
 
-/// A boxed, key-sorted source of entries. The memtable set and each SSTable
-/// reader produce these; the merge iterator does not care which is which.
+/// A boxed, key-sorted source of entries.
 pub type EntrySource = Box<dyn Iterator<Item = Entry> + Send>;
 
-/// One source's current head, ordered for the merge heap. [`BinaryHeap`] is a max-heap, so [`Ord`] is
-/// written "backwards": the element that should come out *first* must compare as the *greatest*.
 struct HeapHead {
     key: Vec<u8>,
     value: InternalValue,
@@ -33,8 +30,7 @@ impl Eq for HeapHead {}
 
 impl Ord for HeapHead {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Smallest key should be "greatest" so it pops first: reverse the key comparison. Break ties by
-        // *largest* seq popping first: forward seq comparison (larger seq = greater = pops first).
+        // Smallest key should be "greatest" so it pops first: reverse the key comparison.
         other
             .key
             .cmp(&self.key)
@@ -48,8 +44,7 @@ impl PartialOrd for HeapHead {
     }
 }
 
-/// A forward, newest-wins, tombstone-preserving merge over many key-sorted sources. Construct with
-/// [`MergeIterator::new`]; iterate for [`Entry`]s, or call [`live`](Self::live) to drop tombstones and expose `(key, value)`.
+/// A forward, newest-wins, tombstone-preserving merge over many key-sorted sources.
 pub struct MergeIterator {
     sources: Vec<EntrySource>,
     heap: BinaryHeap<HeapHead>,
@@ -65,8 +60,7 @@ impl std::fmt::Debug for MergeIterator {
 }
 
 impl MergeIterator {
-    /// Build a merge over `sources`. Each source must yield entries in ascending key order and hold at most
-    /// one version per key; nothing else is assumed.
+    /// Build a merge over `sources`.
     pub fn new(sources: Vec<EntrySource>) -> Self {
         let mut sources = sources;
         let mut heap = BinaryHeap::with_capacity(sources.len());
@@ -78,7 +72,6 @@ impl MergeIterator {
         MergeIterator { sources, heap }
     }
 
-    /// Pull the next entry from source `idx` (if any) back onto the heap.
     fn refill(&mut self, idx: usize) {
         if let Some((key, value)) = self.sources[idx].next() {
             self.heap.push(HeapHead {
@@ -100,7 +93,7 @@ impl Iterator for MergeIterator {
 
     fn next(&mut self) -> Option<Entry> {
         // The heap head is the smallest remaining key and, among duplicates of
-        // that key, the largest sequence number — i.e. the winner.
+        // that key, the largest sequence number - i.e. the winner.
         let winner = self.heap.pop()?;
         self.refill(winner.source);
 
@@ -120,7 +113,7 @@ impl Iterator for MergeIterator {
 }
 
 /// A [`MergeIterator`] with tombstones filtered out, yielding plain
-/// `(key, value)` byte pairs — the shape a user range scan returns.
+/// `(key, value)` byte pairs - the shape a user range scan returns.
 pub struct LiveIter {
     inner: MergeIterator,
 }

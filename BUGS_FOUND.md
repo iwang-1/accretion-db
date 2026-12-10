@@ -5,7 +5,7 @@ and independent review while building this engine.
 
 ## The organic-bugs-only rule
 
-Entries here are **real bugs found during development and verification** — never
+Entries here are **real bugs found during development and verification** - never
 fabricated, never planted to pad the count. Each entry records the test,
 benchmark, or review that exposed it, the root cause, the fix, and a regression.
 The point of the harness-first discipline is that this file fills *organically*
@@ -24,7 +24,7 @@ engine had.
 
 ### 1. Tombstone GC resurrected deleted keys when the destination tier was non-empty (S2)
 
-**Found by:** `tests/model.rs::engine_matches_btreemap_model` — the BTreeMap
+**Found by:** `tests/model.rs::engine_matches_btreemap_model` - the BTreeMap
 reference-model property test, on a random op sequence over a 5-letter key
 alphabet with a 128-byte memtable (frequent flushes + compactions).
 proptest shrank it to a scan where the engine returned a key (`"cc"`) that the
@@ -41,24 +41,24 @@ tombstone during the `t → t+1` merge (which does not include those older table
 resurrected the deleted key.
 
 **Fix:** require tier `t + 1` **and** everything below it to be empty before the
-merge — `output_is_bottom = tiers[t+1..] all empty` — so a tombstone is dropped
+merge - `output_is_bottom = tiers[t+1..] all empty` - so a tombstone is dropped
 only when there is provably nothing older left for it to mask. `src/compaction.rs`,
 same commit as this entry.
 
 **Why the harness caught it and hand-written tests had not:** the unit tests only
 ever compacted into an *empty* destination tier, so the buggy and correct
 predicates agreed. It takes a multi-round workload that fills tier 0, compacts
-into tier 1, then fills and compacts tier 0 *again* — with a delete of a key that
-already lives in tier 1 — for the predicates to diverge. Random op sequences
+into tier 1, then fills and compacts tier 0 *again* - with a delete of a key that
+already lives in tier 1 - for the predicates to diverge. Random op sequences
 found that shape immediately.
 
 ### 2. SimFs under-modeled `rename` over an already-durable file → false acknowledged-write loss (S3)
 
 **Found by:** `tests/crash.rs::exhaustive::{always,group_commit}_zero_acked_loss_at_every_crash_point`
-— the exhaustive crash-point sweep over the full engine, on the very first run.
+- the exhaustive crash-point sweep over the full engine, on the very first run.
 At crash points from op 28 onward (seeds 1/7/42/1234, tear modes drop and
-bit-flip), `key00` — a value whose `put` had *fully acknowledged* under a durable
-mode — was **absent** after recovery. Reducing to a direct SimFs probe: install
+bit-flip), `key00` - a value whose `put` had *fully acknowledged* under a durable
+mode - was **absent** after recovery. Reducing to a direct SimFs probe: install
 `MANIFEST=v1` durably (create+append+sync_file+sync_dir), then atomically replace
 it with `v2` (tmp+append+sync_file+rename-over-`MANIFEST`+sync_dir), then crash.
 The recovered `MANIFEST` was `v1`, not `v2`.
@@ -66,12 +66,12 @@ The recovered `MANIFEST` was `v1`, not `v2`.
 **Root cause:** the fault is in the *harness*, not the engine. `SimFs::rename`
 linked the destination in the live namespace but recorded nothing about what the
 destination should durably resolve to. `sync_dir` then only refreshed a file's
-durable image when `!present_durable` — so a rename **over a name that already
+durable image when `!present_durable` - so a rename **over a name that already
 existed durably** (exactly the manifest's atomic overwrite of `MANIFEST`, and the
 WAL's segment-truncate rewrite) left the destination's `durable` bytes pointing at
 the *old* content. A crash after the committing `sync_dir` reverted `MANIFEST` to
 the previous version, silently dropping every table the newer version had
-installed — and with it, acknowledged writes. Real POSIX makes a `rename` durable
+installed - and with it, acknowledged writes. Real POSIX makes a `rename` durable
 once the parent directory is fsync'd regardless of whether the target previously
 existed, so this was SimFs modeling *less* durability than a real disk offers: a
 false positive that would have wrongly failed a *correct* engine.
@@ -92,11 +92,11 @@ made SimFs model the POSIX rename-durability guarantee the manifest and WAL
 depend on, so the sweep now tests the engine against the simulator's documented
 fault model rather than an overly-pessimistic path model.
 
-### 3. Group commit degenerated to per-write fsync — the write lock was held across the append (S5.5)
+### 3. Group commit degenerated to per-write fsync - the write lock was held across the append (S5.5)
 
 **Found by:** the benchmark calibration itself (the throughput harness). At every
 concurrency the `Durability::GroupCommit` fill matched `Durability::Always`
-(~369 ops/s at c=64) instead of beating it — the headline mode delivered no
+(~369 ops/s at c=64) instead of beating it - the headline mode delivered no
 batching win. The group-commit design was demonstrably correct in isolation:
 `wal::tests::group_commit_concurrent_writers_all_durable` passed, proving the WAL
 leader/follower batching works when writers reach `append` concurrently.
@@ -105,7 +105,7 @@ leader/follower batching works when writers reach `append` concurrently.
 `self.wal.append(&record)`. In `GroupCommit`, `append` enqueues the frame and
 then *parks* on the leader's shared fsync (`wal/mod.rs::commit_group`). Because
 the db mutex was still held during that park, no second writer could ever reach
-`append` to enqueue into the same batch — so every batch contained exactly one
+`append` to enqueue into the same batch - so every batch contained exactly one
 frame and group commit collapsed into one fsync per write, identical to
 `Always`. The bug was in the *engine's* write-path locking, not the WAL: the WAL
 could batch, but the layer above it serialized the writers before they got there.
@@ -119,14 +119,14 @@ clears the in-flight mark. Two invariants are preserved explicitly: (a) seq is
 still totally ordered because it is claimed under the lock, and concurrent appends
 that ack out of seq order can no longer clobber a newer value because the memtable
 insert became seq-guarded (`MemtableSet::insert_if_newer`); (b) a flush cannot
-race a still-in-flight (acked-but-not-yet-applied) write — `flush_locked` sets a
+race a still-in-flight (acked-but-not-yet-applied) write - `flush_locked` sets a
 `flush_pending` gate that blocks new writers and waits on a `Condvar` for
 `in_flight == 0` before `wal.reset()`, so no acked write is ever dropped from the
 log before it lands in the memtable. `src/db.rs` + `src/memtable/mod.rs`, same
 commit as this entry.
 
 **Measured effect (build host, 10k-key fill-random, c=64):** GroupCommit rose from
-~369 ops/s to ~9.0k ops/s while Always stayed at ~367 ops/s — a ~24x group-commit
+~369 ops/s to ~9.0k ops/s while Always stayed at ~367 ops/s - a ~24x group-commit
 speedup where before there was none. (Absolute numbers are build-host calibration
 figures, not the disclosed S6 resume matrix.)
 
@@ -134,11 +134,11 @@ figures, not the disclosed S6 resume matrix.)
 `append` directly from many threads, so it observes the batching the WAL is
 capable of. Only an end-to-end throughput run *through the engine's write path* at
 real concurrency exposes that the layer above the WAL was serializing writers
-before they could batch — a genuine integration-level bug the closed-loop
+before they could batch - a genuine integration-level bug the closed-loop
 benchmark surfaced.
 
 **Crash-consistency re-verification (post-fix, S5.5c):** because the fix restructured the
-write path's locking — exactly what the crash invariant depends on — the full crash
+write path's locking - exactly what the crash invariant depends on - the full crash
 suite was re-run against the new `claim → log (unlocked) → apply` phasing. All
 green, zero acknowledged-write loss, no regression introduced:
 `crash::exhaustive` 4/4 (330 distinct crash points × 4 seeds × 2 durable modes =
@@ -207,8 +207,8 @@ install leaves that file unreferenced, under exactly the id the recovered
 manifest hands out next. `SimFs` never produced this state: it reverts every
 create that was not followed by `sync_dir`, and the manifest install's
 `sync_dir` is what would have made the table's entry durable. A real filesystem
-gives no such guarantee — ext4's journal can commit the directory entry on its
-own schedule — so the orphan can survive. The exhaustive sweep also missed it
+gives no such guarantee - ext4's journal can commit the directory entry on its
+own schedule - so the orphan can survive. The exhaustive sweep also missed it
 because its verifier only reads after recovery; the failure appears on the
 first flush after reopening, which fails with
 `Compaction(SsTable(Storage(AlreadyExists(...))))`, as does every later flush.
@@ -259,7 +259,7 @@ reported an acknowledged `Always` write missing after recovery.
 **Root cause:** a harness defect, not an engine one. `CrashInjector` checked
 its `halted` flag, performed the operation, and only then noticed that the
 operation had fired the armed crash. A second thread (the compactor) could pass
-the check between those steps and run a mutation — for example a GC delete —
+the check between those steps and run a mutation - for example a GC delete -
 against the already-crashed image, producing a state no real power loss can
 produce. Single-threaded workloads, which every earlier sweep used, cannot
 interleave there.
@@ -273,22 +273,22 @@ with it, 20 of 20 pass.
 ## Harness validation (positive control)
 
 Bug #2 above was a false-*positive* (the harness reported loss the engine did not
-have). To also confirm the harness is not a false-*negative* — that it genuinely
-*catches* real acknowledged-write loss and is not vacuously green — a positive
+have). To also confirm the harness is not a false-*negative* - that it genuinely
+*catches* real acknowledged-write loss and is not vacuously green - a positive
 control was run at the close of S3:
 
 * **Sabotage:** in `Wal::commit_sync_now` (the `Durability::Always` path), the
   `w.active.sync(&*self.fs)?` fsync-before-ack was deleted, so an `Always` `put`
   returned before its WAL frame was durable.
 * **Result:** `tests/crash.rs::exhaustive::always_zero_acked_loss_at_every_crash_point`
-  failed *immediately* — at crash point 1, `acked=1`: `key00` had been
+  failed *immediately* - at crash point 1, `acked=1`: `key00` had been
   acknowledged yet was `None` after recovery. Exactly the acknowledged-write loss
   the invariant forbids.
 * **Revert:** the fsync was restored (`git`-clean revert, verified by `git diff`),
   and the sweep is green again.
 
 This is labelled *validation of the harness*, not a bug the engine ever shipped:
-the engine's code was never wrong here — the fsync was removed on purpose and put
+the engine's code was never wrong here - the fsync was removed on purpose and put
 straight back. It demonstrates the sweep has real detection power, closing the
 loop on the two possible harness failure modes (false positive: bug #2, fixed;
 false negative: this control, disproven).

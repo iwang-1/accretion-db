@@ -11,15 +11,12 @@ use super::{Storage, StorageError, StorageResult};
 pub struct RealFs;
 
 impl RealFs {
-    /// Construct a `RealFs`. It holds no state; all paths are absolute or relative to the process working
-    /// directory, exactly as `std::fs` treats them.
+    /// Construct a `RealFs`.
     pub fn new() -> Self {
         RealFs
     }
 }
 
-/// Translate a [`std::io::Error`] into a [`StorageError`] for the given path,
-/// mapping the common `NotFound` / `AlreadyExists` kinds onto our variants.
 fn map_io(path: &Path, err: std::io::Error) -> StorageError {
     match err.kind() {
         std::io::ErrorKind::NotFound => StorageError::NotFound(path.to_path_buf()),
@@ -145,8 +142,6 @@ impl Storage for RealFs {
 mod tests {
     use super::*;
 
-    /// End-to-end round-trip: create → append → read_at, then exercise the positional-write, rename, list,
-    /// len, and durability-barrier paths so the production backend is genuinely driven (not just referenced) even.
     #[test]
     fn realfs_round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");

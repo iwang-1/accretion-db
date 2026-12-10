@@ -1,7 +1,7 @@
 # Design notes
 
 Rationale behind the non-obvious choices in `accretion-db`. The goal is that
-every decision here can be defended from first principles — this is the document
+every decision here can be defended from first principles - this is the document
 to read before whiteboarding the engine.
 
 **Contents:** [the `Storage` seam](#the-storage-seam) ·
@@ -18,7 +18,7 @@ to read before whiteboarding the engine.
 ## The `Storage` seam
 
 The engine talks to disk through one object-safe trait, `Storage`, held as
-`Arc<dyn Storage>`. Two implementations — `RealFs` and `SimFs` — are
+`Arc<dyn Storage>`. Two implementations - `RealFs` and `SimFs` - are
 interchangeable, so the entire test suite can run the real engine against a
 deterministic power-loss simulator without the engine knowing. The trait is
 path-addressed (no per-file handle type) to stay object-safe and to keep the
@@ -28,7 +28,7 @@ buffered-vs-durable accounting in one place.
 only. Survival across a crash is earned by `sync_file` (file bytes) and
 `sync_dir` (directory entries: create/rename/delete). This mirrors real POSIX
 semantics and is exactly what makes the manifest's tmp+fsync+rename+dir-fsync
-protocol necessary — see below.
+protocol necessary - see below.
 
 ## Write path and read path
 
@@ -45,7 +45,7 @@ not across the durable wait (this phasing is the fix for BUGS_FOUND #3):
    is released, a second writer can enqueue into the same batch.
 3. *Re-locked:* apply to the active memtable via `insert_if_newer` (seq-guarded,
    so an older ack landing late cannot clobber a newer value), clear the in-flight
-   mark, and — if the memtable crossed its size threshold — freeze it and run the
+   mark, and - if the memtable crossed its size threshold - freeze it and run the
    synchronous flush/compaction.
 
 The `put` returns only after the WAL commit contract for the configured mode is
@@ -59,7 +59,7 @@ log before it reaches the memtable.
 
 **Read.** `Db::get` checks, newest state first: the active memtable, then each
 frozen memtable, then SSTables newest-first (youngest tier first, and within a
-tier the highest file id first — `Version::tables_newest_first`). The first hit
+tier the highest file id first - `Version::tables_newest_first`). The first hit
 wins, because newer state shadows older; a tombstone hit returns `None`
 immediately (an acked delete must hide any older value below it). Per table the
 probe order is: skip if the sought key is outside the table's `[first_key,
@@ -68,7 +68,7 @@ confident absent (no false negatives, so skipping is always safe); else binary-
 search the **sparse index** (first key per block) to the one 4 KiB block that
 could hold the key, read and CRC-check that block, and scan it. A `scan(range)`
 is the same set of sources fed into a k-way **merge iterator** (`src/iter/`) that
-yields keys in order, newest-wins per key, dropping tombstoned keys — verified
+yields keys in order, newest-wins per key, dropping tombstoned keys - verified
 against a `BTreeMap` reference model.
 
 **Scans seek the sparse index.** `Db::scan` first skips every table whose
@@ -95,7 +95,7 @@ On a disk whose 4 KiB `fdatasync` costs ~878 µs p50 / ~975 µs p99 (measured on
 the build host via `scripts/fsync_probe.rs`; the heavier directory fsync that
 backs rename durability is ~1.97 ms), a *bare* per-write fdatasync caps
 throughput at ~1/0.000878 ≈ **1140 writes/sec regardless of engine quality**.
-The engine's own `Always` path is heavier — measured ~2.7 ms in the WAL-bound
+The engine's own `Always` path is heavier - measured ~2.7 ms in the WAL-bound
 c=1 run, which never flushes. Each commit issues one WAL `sync_data`; append and
 file-open work plus engine and scheduler overhead account for the rest of the
 observed latency. Group commit batches *N* queued writers into one write+fsync,
@@ -108,7 +108,7 @@ This throughput/latency tradeoff is why the headline resume number names the
 WAL-commit-bound regime (a memtable large enough that the fill never crosses a
 flush, so the commit pipeline is what is measured), fill-random at 64 workers
 sustains a median **8,082 writes/sec** in `GroupCommit` versus **276 writes/sec**
-in `Always` at the same concurrency — a **~29× group-commit multiplier**, with
+in `Always` at the same concurrency - a **~29× group-commit multiplier**, with
 same-concurrency p50 latency rising from ~3.7 ms (`Always`) to ~7.5 ms
 (`GroupCommit`), exactly the throughput-for-latency trade the math predicts. Not
 all 64 writers occupy one batch, and both paths include file, lock, and scheduler
@@ -117,7 +117,7 @@ overhead beyond the bare 878 µs `fdatasync`; the comparison is one WAL barrier 
 flush + compaction boundaries, **synchronous
 compaction under the write lock** (see *Concurrency model*) becomes the dominant
 cost and collapses `GroupCommit` to ~623 writes/sec with multi-second stall
-outliers — the honest full-engine number, reported alongside the WAL-bound figure
+outliers - the honest full-engine number, reported alongside the WAL-bound figure
 in RESULTS.md rather than hidden.
 
 ## Torn-tail truncation
@@ -159,7 +159,7 @@ one bit `k` times. Same asymptotic FPR, one hash computation per key.
 **Measured vs theoretical.** `bloom::tests::measured_fpr_near_theoretical`
 inserts 10 000 keys and probes 100 000 disjoint keys, asserting the empirical FPR
 tracks the theoretical formula. On the build host the measured FPR is **0.77 %**
-against the **0.82 %** theoretical (10 bits/key, k=7) — just under, as expected
+against the **0.82 %** theoretical (10 bits/key, k=7) - just under, as expected
 for a well-mixed double-hashing filter (RESULTS.md §4).
 
 ## Size-tiered vs leveled compaction
@@ -167,7 +167,7 @@ for a well-mixed double-hashing filter (RESULTS.md §4).
 Size-tiered chosen deliberately: **lower write amplification and simpler
 invariants**, at the cost of higher space and read amplification. Tier *t*
 compacts when it holds ≥ `tier_fanout` tables, merging into one table in tier
-*t+1*. Tombstone GC only at the bottom tier — a tombstone may still be masking
+*t+1*. Tombstone GC only at the bottom tier - a tombstone may still be masking
 live data in a lower tier, so dropping it early would resurrect deleted keys.
 Leveled compaction buys RocksDB tighter read/space amp at higher write amp; out
 of scope here.
@@ -250,15 +250,15 @@ it (`tests/crash.rs`, `tests/process_kill.rs`):
    `N = 330` mutating storage ops. Then for every crash point `i in 1..=N`, across
    four fixed RNG seeds spanning the simulator's three tail outcomes (drop,
    torn-truncate, and bit-flip) and both durable modes, the engine crashes after op `i`,
-   reopened, and verified against a model of the acknowledged prefix — 2 640 total
+   reopened, and verified against a model of the acknowledged prefix - 2 640 total
    crash executions. This is the headline distinct-crash-point figure.
 
 2. **Property-based random schedules.** proptest generates random op sequences ×
    random crash fraction × random durable mode and model-verifies after recovery,
    shrinking any failure to a minimal counterexample. A fixed-seed regression
-   corpus (`mod regressions`) pins the highest-risk shapes — resurrection across a
+   corpus (`mod regressions`) pins the highest-risk shapes - resurrection across a
    flush, a tombstone shadowing a lower tier through a compaction, a delete-heavy
-   schedule — sweeping every crash point of each so CI re-runs them deterministically.
+   schedule - sweeping every crash point of each so CI re-runs them deterministically.
 
 3. **Real process kill.** `accretion-crashtest` writes to a real `RealFs`
    database in `Always` mode and prints each key index only after its `put`

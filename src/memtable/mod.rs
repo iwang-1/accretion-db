@@ -9,16 +9,14 @@ use std::sync::{Arc, RwLock};
 #[cfg(test)]
 mod tests;
 
-/// A logical timestamp assigned to every write. Monotonically increasing and
-/// globally unique across the engine, so "newest-wins" is a total order.
+/// A logical timestamp assigned to every write.
 pub type Seq = u64;
 
-/// One (key, value) pair as the merge iterator sees it — the key alongside the
+/// One (key, value) pair as the merge iterator sees it - the key alongside the
 /// versioned value that currently wins for it in a single source.
 pub type Entry = (Vec<u8>, InternalValue);
 
-/// What a versioned value *is*: either a live value or a deletion marker. Tombstones are first-class so
-/// that a delete can shadow an older value that still lives in a lower tier.
+/// What a versioned value *is*: either a live value or a deletion marker.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ValueKind {
     /// A live value.
@@ -38,8 +36,7 @@ impl fmt::Debug for ValueKind {
     }
 }
 
-/// A value tagged with the sequence number of the write that produced it. Ordering between two
-/// `InternalValue`s for the *same key* is by [`seq`](Self::seq): the larger sequence number is newer and wins.
+/// A value tagged with the sequence number of the write that produced it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InternalValue {
     /// The sequence number of the write that produced this value.
@@ -78,7 +75,6 @@ impl InternalValue {
         }
     }
 
-    /// Approximate heap footprint of the payload (used for memtable sizing).
     fn payload_bytes(&self) -> usize {
         match &self.kind {
             ValueKind::Value(v) => v.len(),
@@ -91,8 +87,7 @@ impl InternalValue {
 #[derive(Default)]
 pub struct Memtable {
     map: BTreeMap<Vec<u8>, InternalValue>,
-    /// Approximate live byte count: sum over entries of key + payload + a fixed per-entry overhead. Used
-    /// only to decide when to freeze, so an estimate is fine.
+    /// Approximate live byte count: sum over entries of key + payload + a fixed per-entry overhead.
     approx_bytes: usize,
 }
 
@@ -158,7 +153,7 @@ impl Memtable {
         self.map.iter()
     }
 
-    /// Clone every entry into an owned, key-sorted `Vec` — a stable snapshot
+    /// Clone every entry into an owned, key-sorted `Vec` - a stable snapshot
     /// suitable as a merge-iterator source.
     pub fn snapshot(&self) -> Vec<Entry> {
         self.map
@@ -168,7 +163,7 @@ impl Memtable {
     }
 
     /// Clone the entries whose keys fall in `range` into an owned, key-sorted
-    /// `Vec` — a bounded snapshot for a forward range scan.
+    /// `Vec` - a bounded snapshot for a forward range scan.
     pub fn range_snapshot<R>(&self, range: R) -> Vec<Entry>
     where
         R: RangeBounds<Vec<u8>>,
@@ -189,7 +184,6 @@ impl fmt::Debug for Memtable {
     }
 }
 
-/// The mutable state guarded by the set's `RwLock`.
 #[derive(Debug, Default)]
 struct MemState {
     active: Memtable,
@@ -295,8 +289,8 @@ impl MemtableSet {
             .clone()
     }
 
-    /// Remove `table` from the frozen list by pointer identity (called once its
-    /// contents are durable in an SSTable). No-op if it is already gone.
+    /// Remove `table` from the frozen list by pointer identity (called once its contents are
+    /// durable in an SSTable).
     pub fn discard_frozen(&self, table: &Arc<Memtable>) {
         let mut st = self.state.write().expect("memtable lock poisoned");
         st.frozen.retain(|t| !Arc::ptr_eq(t, table));

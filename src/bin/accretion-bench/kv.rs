@@ -12,25 +12,16 @@ use std::sync::Arc;
 
 use crate::BenchResult;
 
-/// The uniform key/value surface the driver benchmarks against. Implementations wrap a concrete engine at a
-/// chosen durability configuration.
+/// The uniform key/value surface the driver benchmarks against.
 pub trait KvBench {
-    /// Human-readable engine + durability label for the results table.
     fn label(&self) -> String;
 
-    /// Insert or overwrite `key` with `value`, honouring the engine's durability
-    /// contract before returning.
     fn put(&self, key: &[u8], value: &[u8]) -> BenchResult<()>;
 
-    /// Look up `key`.
     fn get(&self, key: &[u8]) -> BenchResult<Option<Vec<u8>>>;
 
-    /// Count the live pairs in `[start, end)` (a forward scan), returning how many
-    /// were visited — enough to exercise the scan path without materialising.
     fn scan_count(&self, start: &[u8], end: &[u8]) -> BenchResult<usize>;
 
-    /// Force any buffered state to a durable, queryable resting point. Used
-    /// between the fill and read phases so cold reads hit tables, not memtables.
     fn flush(&self) -> BenchResult<()>;
 }
 
@@ -108,7 +99,6 @@ impl KvBench for AccretionBench {
     }
 }
 
-/// Box a message as a bench error.
 fn boxed(msg: String) -> Box<dyn std::error::Error + Send + Sync> {
     msg.into()
 }

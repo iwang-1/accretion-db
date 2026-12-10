@@ -5,7 +5,7 @@
 [![unsafe: forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](src/lib.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-An embeddable **LSM-tree storage engine** in Rust (zero `unsafe`) — CRC-framed
+An embeddable **LSM-tree storage engine** in Rust (zero `unsafe`) - CRC-framed
 write-ahead log with **group commit**, **atomic multi-key write batches**,
 memtable with atomic freeze/flush,
 block-based SSTables with bloom filters and sparse indexes, size-tiered
@@ -15,7 +15,7 @@ fsync boundary** and shows the engine recovers **330** deterministic crash
 points (4 deterministic seeds spanning 3 tear modes × 2 durable modes = **2,640 executions**) plus **160**
 property-based crash schedules with **zero acknowledged-write loss**, and that
 every `WriteBatch` is **all-or-nothing** across another **182** crash points
-(**1,456 executions**) — and it is
+(**1,456 executions**) - and it is
 benchmarked honestly against [sled](https://github.com/spacejam/sled),
 publishing the comparisons sled *wins*.
 
@@ -25,9 +25,9 @@ Storage engines are easy to make fast and hard to make *crash-safe*. Anyone can
 buffer writes and quote a big throughput number; the interesting engineering is
 guaranteeing that a `put` which **returned** is still there after the power is
 cut mid-`fsync`. So the product of this repository is reproducible evidence, and the design
-is **harness-first**: the fault-injection layer — a deterministic, seeded
+is **harness-first**: the fault-injection layer - a deterministic, seeded
 page-cache simulator (`SimFs`) that drops, tears, and bit-flips unsynced bytes
-on `crash()` — was built and reviewed *before* the engine it judges, and every
+on `crash()` - was built and reviewed *before* the engine it judges, and every
 component grew up running under it. That is what lets
 [BUGS_FOUND.md](BUGS_FOUND.md) fill organically instead of being decorated after
 the fact.
@@ -74,7 +74,7 @@ produced on the disclosed build host. Nothing here is hand-tuned or aspirational
 A `put` is durable (per the configured mode) the instant it returns; the
 memtable insert, the size-triggered freeze, the flush to a tier-0 SSTable, and
 the manifest version bump all happen behind that contract. A `get` walks the
-active memtable, the frozen memtables, then the SSTable tiers newest-first — the
+active memtable, the frozen memtables, then the SSTable tiers newest-first - the
 table's key range and its bloom filter gate each probe, and a sparse index locates
 the one 4 KiB block that could hold the key. A `scan` uses the same table key
 ranges to skip tables, seeks the sparse index to the block holding the range
@@ -84,7 +84,7 @@ Full walkthrough in
 
 ## Quickstart
 
-`accretion-db` is a library crate — embed it, no server, no daemon:
+`accretion-db` is a library crate - embed it, no server, no daemon:
 
 ```rust
 use accretion_db::{Db, Options, Durability};
@@ -133,18 +133,18 @@ bash scripts/run_matrix.sh
 
 ## The durability-mode table
 
-![Durable writes/sec at c=64 (WAL-bound, log scale): Always fsync-per-put sustains 276 writes/sec while GroupCommit reaches 8,082 — a ~29x gain at the same durability guarantee.](docs/benchmark.png)
+![Durable writes/sec at c=64 (WAL-bound, log scale): Always fsync-per-put sustains 276 writes/sec while GroupCommit reaches 8,082 - a ~29x gain at the same durability guarantee.](docs/benchmark.png)
 
 The story starts with the disk. `scripts/fsync_probe.rs` measures this host's
 4 KiB durability calls: **`fdatasync` p50 = 878 µs** (what the WAL commit path
 pays), with the heavier directory fsync behind rename durability at ~1.97 ms. At
 878 µs a *bare* fsync-per-write engine is capped at **≈ 1,140 durable
-writes/sec regardless of engine quality** — the disk, not the code, is the
+writes/sec regardless of engine quality** - the disk, not the code, is the
 ceiling. Group commit's whole job is to amortize one `fdatasync` across many
 queued writers.
 
 `fill-random`, 16-byte keys / 100-byte values, closed-loop driver, **WAL-commit-bound**
-regime (64 MiB memtable, so the fill never flushes — this isolates the commit
+regime (64 MiB memtable, so the fill never flushes - this isolates the commit
 pipeline). Median of 5 runs:
 
 | mode | c=1 | c=8 | c=64 | write p50 @ c=64 |
@@ -154,7 +154,7 @@ pipeline). Median of 5 runs:
 | `OsBuffered` (no durability guarantee) | 60,329 | 38,232 | 34,361 | 17 µs |
 
 **Group commit buys a ~29× multiplier** (8,082 / 276 at c=64) by trading
-same-concurrency p50 latency (3.7 ms → 7.5 ms) for batched fsync amortization —
+same-concurrency p50 latency (3.7 ms → 7.5 ms) for batched fsync amortization -
 exactly the throughput-for-latency trade the math predicts. In this no-flush
 workload, each `Always` commit issues one WAL `sync_data`; its 3.7 ms c=64 p50
 also includes append/file-open, locking, and scheduler overhead. The WAL-bound
@@ -165,14 +165,14 @@ per-cell numbers, commands, and the raw outputs are in
 
 **Honest full-engine caveat.** The ~29× is the *commit-pipeline* number. Once a
 workload crosses flush + compaction boundaries, **synchronous compaction under
-the write lock** (a deliberate simplicity choice — see below) dominates and
+the write lock** (a deliberate simplicity choice - see below) dominates and
 collapses `GroupCommit` to ~623 writes/sec with multi-second stall outliers. That
 figure is published side-by-side in RESULTS.md §3b, not hidden: the WAL-bound
 number proves the commit-pipeline design; the full-engine number is gated by the
 deliberately-simple compaction path.
 
 Point reads (50k keys, c=8, `OsBuffered`, post-flush so they hit SSTables; warm
-page cache — the host has no root to drop caches, disclosed in RESULTS.md §4):
+page cache - the host has no root to drop caches, disclosed in RESULTS.md §4):
 **615,188 reads/sec, p50 11.7 µs, p99 21.7 µs**. Bloom filter FPR: **0.77 %
 measured** vs 0.82 % theoretical (10 bits/key, k=7, n=10,000 keys, 100,000
 disjoint probes).
@@ -195,7 +195,7 @@ applied or fully absent; there are no phantom keys, acked deletes hold, the
 manifest references only checksum-valid files that exist, and the WAL tail
 truncates cleanly. For a `WriteBatch` the in-flight unit is the whole batch:
 the recovered key space must equal the acked batches exactly, or the acked
-batches plus every op of the in-flight one — never a subset. Four independent
+batches plus every op of the in-flight one - never a subset. Four independent
 layers test it:
 
 | layer | what it does | count |
@@ -205,13 +205,13 @@ layers test it:
 | Writable after recovery | The exhaustive sweep again, but after each recovery the verifier writes 40 keys and flushes, instead of only reading (BUGS_FOUND.md #6). | **every crash point × 4 seeds × 2 modes** |
 | Batch atomicity sweep | The canonical workload grouped into 14 `WriteBatch`es of 1–5 ops (so batches straddle memtable freezes, flushes, and compaction); the same crash-after-every-op × 4 seeds × 2 modes sweep, but the verifier compares the *entire* recovered key space against the two allowed whole-batch states. Mutation-checked: logging each op of a batch as its own WAL frame makes both sweeps fail on the first batch. | **182 points → 1,456 executions** |
 | Property-based schedules | proptest generates random op sequences × crash indices × durability modes, shrinking failures to minimal counterexamples; 3 named fixed-seed regressions pin the highest-risk shapes, and each one sweeps *every* crash point of its own workload × 4 seeds × 2 modes rather than running a single case. | **160 schedules + 3 regression sweeps** |
-| Real process kill | `accretion-crashtest` writes to a real `RealFs` DB in `Always`, prints each key only once its `put` returns durable; the parent sends `SIGKILL`, reopens against real filesystem calls, and confirms every acknowledged key is present *with its exact value*. The repeated test kills and reopens the **same directory** three times and, after the last round, re-verifies every key acked in *any* round — so recovery must hold across successive abrupt deaths. The kernel and page cache remain alive, so this tests abrupt process death, not hardware power loss or torn writes. | **1 single kill + 3 repeated rounds on one directory; ≥8 acked writes required per round; exact-value check; key counts vary with timing** |
+| Real process kill | `accretion-crashtest` writes to a real `RealFs` DB in `Always`, prints each key only once its `put` returns durable; the parent sends `SIGKILL`, reopens against real filesystem calls, and confirms every acknowledged key is present *with its exact value*. The repeated test kills and reopens the **same directory** three times and, after the last round, re-verifies every key acked in *any* round - so recovery must hold across successive abrupt deaths. The kernel and page cache remain alive, so this tests abrupt process death, not hardware power loss or torn writes. | **1 single kill + 3 repeated rounds on one directory; ≥8 acked writes required per round; exact-value check; key counts vary with timing** |
 
-### What `SimFs` models — and what it does not
+### What `SimFs` models - and what it does not
 
 **Modelled:** loss of any byte range written but not yet `sync_file`d; a *torn*
 last unsynced append (dropped, truncated at a random byte boundary, or bit-flipped
-inside the unsynced region — drives the CRC path); a *volatile*
+inside the unsynced region - drives the CRC path); a *volatile*
 rename/create/delete that reverts to the last `sync_dir`-durable directory image;
 deterministic, seeded replay so a failing schedule reproduces byte-for-byte.
 
@@ -222,7 +222,7 @@ BUGS_FOUND.md #6 covers the one engine path where that matters with a
 dedicated regression). The engine is
 only ever permitted to depend on the guarantees this model makes.
 
-See [BUGS_FOUND.md](BUGS_FOUND.md) for the organic crash-bug journal — including
+See [BUGS_FOUND.md](BUGS_FOUND.md) for the organic crash-bug journal - including
 a tombstone-resurrection bug the BTreeMap-model property test shrank to a
 four-op counterexample, a `SimFs` rename-durability fidelity fix, a group-commit
 locking bug the throughput harness surfaced, an out-of-order WAL recovery bug,
@@ -230,12 +230,12 @@ inode-generation/tear-order defects found by independent review, and an orphan
 table file that made the engine unwritable after recovery on a real filesystem. A labelled
 positive control deletes one `fsync` to show the sweep actually catches loss.
 
-## Benchmarks vs sled — wins *and* losses
+## Benchmarks vs sled - wins *and* losses
 
 sled 0.34 runs behind the same `KvBench` trait, same driver, same histogram, at
 **matched durability settings** documented in `src/bin/accretion-bench/kv.rs`.
 sled is a mature beta engine with a different (lock-free Bw-tree/log)
-architecture; this is context, not a contest — and on this host **sled wins
+architecture; this is context, not a contest - and on this host **sled wins
 every matched comparison**, reported plainly:
 
 | comparison | accretion-db | sled | winner |
@@ -244,13 +244,13 @@ every matched comparison**, reported plainly:
 | Buffered (acc `OsBuffered` vs sled no-flush), fill-random 50k, c=1 | 84,937 w/s | **217,719 w/s** | **sled (2.6×)** |
 | Buffered point reads, 50k keys, c=8, warm page cache | 615,188 r/s | **3,686,026 r/s** | **sled (6×)** |
 
-Why, honestly: sled's `insert`+`flush()` measures 926 µs p50 per write — within
-~5 % of this host's 878 µs `sync_data` p50, i.e. essentially just the one barrier —
+Why, honestly: sled's `insert`+`flush()` measures 926 µs p50 per write - within
+~5 % of this host's 878 µs `sync_data` p50, i.e. essentially just the one barrier -
 while accretion's `Always` measures 2.73 ms p50: the same single `sync_data` plus
 WAL append/file-open work and engine locking around each write. sled's lock-free
 architecture and years of tuning also beat this teaching-scale engine on reads.
 accretion-db's
-answer to the fsync wall is `GroupCommit`, which sled has no API for — so it is
+answer to the fsync wall is `GroupCommit`, which sled has no API for - so it is
 reported as accretion's own headline mode against its own `Always` baseline,
 never dressed up as a sled win. Methodology, matched configs, and the full table
 are in [RESULTS.md](benchmarks/RESULTS.md) §6.
@@ -262,13 +262,13 @@ durable manifest install; readers take an `RwLock` memtable snapshot plus a
 pinned `Arc<Version>`. A reader holding an old `Arc<Version>` stays correct while
 compaction replaces files underneath it, because a table file is deleted only
 once no live `Version` references it (tracked by `Arc` strong count). Flush and
-compaction run on **exactly one path** — synchronously, on the writer's thread.
+compaction run on **exactly one path** - synchronously, on the writer's thread.
 
 That single-writer, totally-ordered history is *why* the crash analysis is
 tractable: the exhaustive sweep and proptest schedules reason about one linear
 sequence of manifest installs. Moving compaction to a background thread would
 demand turning the manifest swap into a transactional compare-and-apply and
-re-establishing the crash invariant against interleaved installs — real work,
+re-establishing the crash invariant against interleaved installs - real work,
 deliberately deferred. The defense is written up in
 [DESIGN_NOTES.md](DESIGN_NOTES.md) → *Concurrency model*.
 
@@ -286,7 +286,7 @@ Stated plainly, each on purpose:
   Inline stays the default because it is deterministic, which the exhaustive
   crash sweep relies on.
 - **Size-tiered only.** Lower write amplification and simpler invariants, at the
-  cost of higher space/read amplification — the honest tiered-vs-leveled tradeoff
+  cost of higher space/read amplification - the honest tiered-vs-leveled tradeoff
   (DESIGN_NOTES.md). No leveled compaction.
 - **No transactions, MVCC, or column families.** `WriteBatch` gives multi-key
   *crash* atomicity, not isolation: there are no snapshots, so a concurrent
@@ -303,17 +303,17 @@ Stated plainly, each on purpose:
 
 ## Documentation
 
-- [DESIGN_NOTES.md](DESIGN_NOTES.md) — the rationale behind every
+- [DESIGN_NOTES.md](DESIGN_NOTES.md) - the rationale behind every
   non-obvious choice: write/read path, group-commit math, torn-tail truncation,
   bloom sizing, tiered-vs-leveled, manifest atomicity, the concurrency model, and
   the crash evidence.
-- [FORMAT.md](FORMAT.md) — byte-level on-disk layout of the WAL, SSTable, and
+- [FORMAT.md](FORMAT.md) - byte-level on-disk layout of the WAL, SSTable, and
   manifest.
-- [BUGS_FOUND.md](BUGS_FOUND.md) — the organic crash-bug journal.
-- [benchmarks/RESULTS.md](benchmarks/RESULTS.md) — host + fsync disclosure, every
+- [BUGS_FOUND.md](BUGS_FOUND.md) - the organic crash-bug journal.
+- [benchmarks/RESULTS.md](benchmarks/RESULTS.md) - host + fsync disclosure, every
   per-cell command, raw outputs, and the sled comparison.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). © Ivan Wang
+MIT - see [LICENSE](LICENSE). © Ivan Wang
 (`59074138+iwang-1@users.noreply.github.com`).

@@ -8,8 +8,6 @@ fn k(s: &str) -> Vec<u8> {
     s.as_bytes().to_vec()
 }
 
-/// Turn a key-sorted list of entries into a boxed source. Panics if unsorted or
-/// duplicated, enforcing the per-source contract the merge iterator relies on.
 fn source(entries: Vec<Entry>) -> EntrySource {
     for w in entries.windows(2) {
         assert!(w[0].0 < w[1].0, "source must be strictly key-sorted");
@@ -51,8 +49,6 @@ fn merges_disjoint_sources_in_key_order() {
 
 #[test]
 fn newest_seq_wins_regardless_of_source_order() {
-    // Same key in three sources at seq 3, 1, 2 — the seq-3 value must win no
-    // matter which source it sits in.
     let older = source(vec![(k("x"), InternalValue::value(1, "one"))]);
     let newest = source(vec![(k("x"), InternalValue::value(3, "three"))]);
     let middle = source(vec![(k("x"), InternalValue::value(2, "two"))]);
@@ -85,7 +81,6 @@ fn live_scan_drops_tombstoned_key() {
 
 #[test]
 fn resurrection_after_delete_is_visible() {
-    // put(1) -> delete(2) -> put(3): the key is live again at seq 3.
     let s1 = source(vec![(k("x"), InternalValue::value(1, "first"))]);
     let s2 = source(vec![(k("x"), InternalValue::tombstone(2))]);
     let s3 = source(vec![(k("x"), InternalValue::value(3, "third"))]);
@@ -93,8 +88,6 @@ fn resurrection_after_delete_is_visible() {
     assert_eq!(out, vec![(k("x"), b"third".to_vec())]);
 }
 
-/// The reference model: apply a sequence of `(key, seq, kind)` writes to a flat `BTreeMap`, keeping the
-/// highest-seq version per key, then compute the live scan result directly.
 fn model_live(writes: &[(Vec<u8>, u64, ValueKind)]) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut m: BTreeMap<Vec<u8>, InternalValue> = BTreeMap::new();
     for (key, seq, kind) in writes {
@@ -117,8 +110,6 @@ fn model_live(writes: &[(Vec<u8>, u64, ValueKind)]) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
-/// Distribute the same writes across `n` sources round-robin, keeping only the newest version per key
-/// *within each source* (the per-source contract), each source key-sorted — exactly the shape memtables/tiers.
 fn build_sources(writes: &[(Vec<u8>, u64, ValueKind)], n: usize) -> Vec<EntrySource> {
     let mut buckets: Vec<BTreeMap<Vec<u8>, InternalValue>> = vec![BTreeMap::new(); n];
     for (i, (key, seq, kind)) in writes.iter().enumerate() {

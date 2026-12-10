@@ -1,4 +1,4 @@
-//! A per-table Bloom filter with double hashing. A Bloom filter is a compact probabilistic set.
+//! A per-table Bloom filter with double hashing.
 
 use xxhash_rust::xxh3::xxh3_128;
 
@@ -35,8 +35,6 @@ impl BloomFilter {
         }
     }
 
-    /// Split a key's 128-bit hash into the `(h1, h2)` pair for double hashing. `h2` is reduced to a
-    /// non-zero step modulo `num_bits` so the probe sequence never degenerates to a single repeated bit.
     fn hashes(&self, key: &[u8]) -> (u64, u64) {
         let h = xxh3_128(key);
         let h1 = h as u64;
@@ -46,7 +44,6 @@ impl BloomFilter {
         (h1, h2)
     }
 
-    /// The `k` bit indices probed for `key`, via `g_i = h1 + i·h2 (mod m)`.
     fn probes(&self, key: &[u8]) -> impl Iterator<Item = u32> + '_ {
         let (h1, h2) = self.hashes(key);
         let m = self.num_bits as u64;
@@ -63,15 +60,13 @@ impl BloomFilter {
         }
     }
 
-    /// Test whether `key` *may* be present. Returns `false` only if `key` is definitely absent (no false
-    /// negatives); `true` means "probably present" — possibly a false positive.
+    /// Test whether `key` *may* be present.
     pub fn contains(&self, key: &[u8]) -> bool {
         self.probes(key)
             .all(|idx| self.bits[(idx / 8) as usize] & (1 << (idx % 8)) != 0)
     }
 
-    /// Number of hash probes per key (`k`). Exposed for the FPR test's
-    /// theoretical comparison.
+    /// Number of hash probes per key (`k`).
     pub fn num_hashes(&self) -> u32 {
         self.num_hashes
     }
@@ -81,8 +76,8 @@ impl BloomFilter {
         self.num_bits
     }
 
-    /// Serialize the filter into `buf` (little-endian): `num_bits`,
-    /// `num_hashes`, then the raw bit array. The caller frames this with a CRC.
+    /// Serialize the filter into `buf` (little-endian): `num_bits`, `num_hashes`, then the raw bit
+    /// array.
     pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
         put_u32(buf, self.num_bits);
         put_u32(buf, self.num_hashes);
@@ -129,7 +124,7 @@ mod tests {
         for i in 0..1000u32 {
             bloom.insert(&i.to_le_bytes());
         }
-        // Every inserted key must report present — the one guarantee.
+        // Every inserted key must report present - the one guarantee.
         for i in 0..1000u32 {
             assert!(bloom.contains(&i.to_le_bytes()), "false negative for {i}");
         }

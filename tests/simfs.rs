@@ -9,14 +9,10 @@ fn root() -> PathBuf {
     PathBuf::from("/d")
 }
 
-/// Run a fixed mixed workload against a fresh `SimFs`, crash after `crash_after` ops, and return a hash of
-/// the entire recovered namespace (every present file's path + bytes).
 fn post_crash_hash(seed: u64, crash_after: u64) -> u64 {
     let fs = SimFs::with_seed(seed);
     fs.arm_crash_after(crash_after);
 
-    // A deterministic mixed workload: creates, appends, syncs, a rename, and a
-    // second file — enough surface for the crash to make interesting choices.
     let a = root().join("a");
     let b = root().join("b");
     let c = root().join("c");
@@ -32,14 +28,12 @@ fn post_crash_hash(seed: u64, crash_after: u64) -> u64 {
     let _ = fs.rename(&b, &c);
     let _ = fs.append(&a, b"-more");
 
-    // If the armed crash has not yet fired, force one so both runs converge.
     if fs.last_report().is_none() {
         fs.crash();
     }
     hash_namespace(&fs)
 }
 
-/// Hash the full process-visible namespace after a crash: sorted (path, bytes).
 fn hash_namespace(fs: &SimFs) -> u64 {
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
     let mut entries = fs.list(root().as_path()).unwrap_or_default();
@@ -60,7 +54,6 @@ fn read_all(fs: &SimFs, p: &Path) -> Vec<u8> {
     buf
 }
 
-/// Same seed + same op sequence + same crash point ⇒ identical recovered image.
 #[test]
 fn crash_is_deterministic_across_runs() {
     for crash_after in 1..=11u64 {
@@ -73,10 +66,8 @@ fn crash_is_deterministic_across_runs() {
     }
 }
 
-/// Different seeds should (at least sometimes) diverge on a torn tail.
 #[test]
 fn seed_influences_torn_tail() {
-    // crash_after = 11 crashes with a's "-more" tail unsynced (the last append).
     let hashes: Vec<u64> = (0..64u64).map(|s| post_crash_hash(s, 11)).collect();
     let first = hashes[0];
     assert!(

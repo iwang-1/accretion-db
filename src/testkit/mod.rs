@@ -8,14 +8,11 @@ use std::sync::{Arc, Once};
 use crate::storage::{CrashReport, SimFs, Storage, StorageError, StorageResult};
 
 thread_local! {
-    /// When set on a thread, the installed panic hook stays silent for panics on that thread.
     static SUPPRESS_PANIC: Cell<bool> = const { Cell::new(false) };
 }
 
 static HOOK_INIT: Once = Once::new();
 
-/// Install (once, process-wide) a panic hook that suppresses output only on threads that have set
-/// [`SUPPRESS_PANIC`].
 fn install_quiet_hook() {
     HOOK_INIT.call_once(|| {
         let prev = std::panic::take_hook();
@@ -28,7 +25,6 @@ fn install_quiet_hook() {
     });
 }
 
-/// A [`Storage`] decorator that forwards to an inner [`SimFs`] and *halts*.
 #[derive(Debug)]
 struct CrashInjector {
     inner: Arc<SimFs>,
@@ -43,7 +39,6 @@ impl CrashInjector {
         }
     }
 
-    /// Reject a mutating op if the inner filesystem has already crashed.
     fn guard(&self, path: &Path) -> StorageResult<()> {
         if self.halted.load(Ordering::SeqCst) {
             return Err(StorageError::Io {
@@ -54,7 +49,6 @@ impl CrashInjector {
         Ok(())
     }
 
-    /// After a forwarded mutating op, latch `halted` if the crash has fired.
     fn observe(&self) {
         if self.inner.last_report().is_some() {
             self.halted.store(true, Ordering::SeqCst);
@@ -130,7 +124,7 @@ impl Storage for CrashInjector {
 }
 
 /// Run `body` against a fresh, seeded [`SimFs`] and return the number of mutating storage ops it performed
-/// — the `N` a crash sweep ranges over.
+/// - the `N` a crash sweep ranges over.
 pub fn count_ops(seed: u64, body: impl FnOnce(Arc<dyn Storage>)) -> u64 {
     let sim = Arc::new(SimFs::with_seed(seed));
     let fs: Arc<dyn Storage> = sim.clone();
@@ -150,22 +144,17 @@ pub fn run_crash(
     sim.arm_crash_after(crash_after);
     let injector: Arc<dyn Storage> = Arc::new(CrashInjector::new(sim.clone()));
 
-    // A simulated power loss kills the process at an arbitrary op boundary, so the workload closure will
-    // hit an error on its next mutating call — and a typical closure surfaces that by panicking (`.expect(...)`).
     install_quiet_hook();
     let run = std::panic::AssertUnwindSafe(move || body(injector));
     SUPPRESS_PANIC.with(|c| c.set(true));
     let outcome = std::panic::catch_unwind(run);
     SUPPRESS_PANIC.with(|c| c.set(false));
     if let Err(panic) = outcome {
-        // A panic that fired without any crash is a genuine workload bug: re-raise.
         if sim.last_report().is_none() {
             std::panic::resume_unwind(panic);
         }
     }
 
-    // If the armed crash never fired (workload shorter than `crash_after`),
-    // induce a power loss now so the verifier always sees a post-crash image.
     let report = match sim.last_report() {
         Some(r) => r,
         None => sim.crash(),
