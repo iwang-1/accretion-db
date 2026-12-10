@@ -175,8 +175,6 @@ impl Db {
     /// filesystem, recovering any WAL and manifest present.
     pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<Db> {
         let dir = dir.as_ref();
-        // RealFs has no mkdir on the Storage seam; the real-filesystem entry
-        // point owns creating the database directory before the engine opens.
         std::fs::create_dir_all(dir).map_err(|e| {
             DbError::Storage(StorageError::Io {
                 path: dir.to_path_buf(),
@@ -196,13 +194,10 @@ impl Db {
 
     /// Open a database on a caller-supplied [`Storage`] backend.
     pub fn open_on(storage: Arc<dyn Storage>, dir: &Path, options: Options) -> Result<Db> {
-        // 1. Recover the manifest: the durable set of tables and the seq floor.
         let manifest = Manifest::open(Arc::clone(&storage), dir)?;
         let version = manifest.current();
         let mut next_seq = version.next_seq;
 
-        // 2. Recover the WAL into a fresh memtable, replaying records that were
-        //    acked but not yet captured in an SSTable.
         let wal_opts = WalOptions {
             durability: options.durability,
             ..Default::default()
@@ -267,7 +262,6 @@ impl Db {
             c.check()?;
         }
         let count = ops.len() as u64;
-        // Phase 1: claim the seqs under the lock, then release it before the append.
         let first_seq = {
             let mut ws = self.write.lock().expect("db write lock poisoned");
             while ws.flush_pending {
@@ -282,7 +276,6 @@ impl Db {
             seq
         };
 
-        // Phase 2: durably log the record with the lock released.
         let record = match ops {
             [(key, kind)] => encode_record(first_seq, key, kind),
             _ => encode_batch(first_seq, ops),
@@ -294,8 +287,6 @@ impl Db {
             return Err(e.into());
         }
 
-        // Phase 3: the record is durable - apply to the memtable and re-take the
-        // lock to clear the in-flight mark and possibly flush.
         for (i, (key, kind)) in ops.iter().enumerate() {
             self.memtables.insert_if_newer(
                 key.clone(),
@@ -317,7 +308,6 @@ impl Db {
     /// Look up `key`, returning its current value, or `None` if it is absent or
     /// deleted.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        // 1. Memtables (active + frozen, newest-first) win over any table.
         if let Some(v) = self.memtables.get(key) {
             return Ok(match v.kind {
                 ValueKind::Value(bytes) => Some(bytes),
@@ -325,8 +315,6 @@ impl Db {
             });
         }
 
-        // 2. Tables newest-first; the pinned version keeps their files alive for
-        //    the duration of this read even if a compaction GCs concurrently.
         let version = self.manifest.current();
         for meta in version.tables_newest_first() {
             if !meta.key_in_range(key) {
@@ -353,14 +341,11 @@ impl Db {
 
         let version = self.manifest.current();
         for meta in version.all_tables() {
-            // Skip tables whose [first_key, last_key] cannot intersect the range: no file I/O at all.
             if !table_overlaps(meta, &range) {
                 continue;
             }
             let reader = self.reader_for(meta)?;
             let mut entries: Vec<(Vec<u8>, InternalValue)> = Vec::new();
-            // Seek to the first block that can hold the range start (the sparse index, as `get`
-            // uses), and stop decoding at the first key past the range end.
             for entry in reader.iter_from(range.start_bound().map(|k| k.as_slice())) {
                 let e = entry?;
                 if past_end(&range, &e.key) {
@@ -382,8 +367,6 @@ impl Db {
     pub fn flush(&self) -> Result<()> {
         let ws = self.write.lock().expect("db write lock poisoned");
         self.flush_locked(ws)?;
-        // An explicit flush also settles background compaction, so callers (and tests) observe the
-        // same final layout in both modes.
         if let Some(c) = &self.compactor {
             c.wait_idle()?;
         }
@@ -405,17 +388,14 @@ impl Db {
     }
 
     fn flush_quiesced(&self, ws: &WriteState) -> Result<()> {
-        // Freeze whatever is buffered so the active table is empty while we flush.
         if self.memtables.active_bytes() > 0 {
             self.memtables.freeze();
         }
 
-        // Flush each frozen table oldest-first, installing a manifest version per table.
         for frozen in self.memtables.frozen() {
             let id = self.manifest.alloc_table_id();
             let mut entries = frozen.snapshot();
             let n = entries.len();
-            // snapshot() is already key-sorted; hand it straight to the writer.
             let table = compaction::write_table(
                 Arc::clone(&self.storage),
                 &table_path(&self.dir, id),
@@ -425,8 +405,6 @@ impl Db {
             );
             match table {
                 Ok(Some(meta)) => {
-                    // Persist the current write clock so recovery resumes seq numbers
-                    // past every flushed record.
                     let next_seq = ws.next_seq;
                     self.manifest
                         .install_with(|current| current.flushed(meta, next_seq))?;
@@ -437,17 +415,12 @@ impl Db {
                     return Err(e.into());
                 }
             }
-            // The table's contents are now durable (or it was empty); drop the
-            // frozen buffer from the read set.
             self.memtables.discard_frozen(&frozen);
         }
 
-        // Every buffered record is now durable in an SSTable: release the WAL so a future recovery
-        // does not replay already-flushed data.
         self.wal.reset()?;
 
         match &self.compactor {
-            // Cascade size-tiered compaction until no tier is over the fanout.
             None => {
                 while compaction::maybe_compact(
                     &self.storage,
@@ -457,9 +430,6 @@ impl Db {
             }
             Some(c) => {
                 c.request();
-                // Write stall: if tier 0 has piled up far past the fanout, wait (with the write
-                // path held) until the compactor brings it back under the limit - one tier-0 merge,
-                // not the whole cascade - so read amplification stays bounded.
                 let limit = self.options.tier_fanout * L0_STOP_FACTOR;
                 if self.manifest.current().tier_len(0) >= limit {
                     c.wait_until(|| self.manifest.current().tier_len(0) < limit)?;
@@ -600,8 +570,6 @@ impl Compactor {
                     loop {
                         match compaction::maybe_compact(&storage, &manifest, tier_fanout) {
                             Ok(true) => {
-                                // Wake writers stalled on tier 0 after every merge, not only when
-                                // the whole cascade is done.
                                 let _guard = lock.lock().expect("compactor lock poisoned");
                                 cv.notify_all();
                                 continue;
@@ -647,7 +615,6 @@ impl Compactor {
         let mut st = lock.lock().expect("compactor lock poisoned");
         while !ready() && st.error.is_none() {
             if !st.running && !st.requested {
-                // Nothing in progress could make `ready` true; ask for a pass.
                 st.requested = true;
                 cv.notify_all();
             }
@@ -772,7 +739,6 @@ fn decode_record(buf: &[u8]) -> Result<Vec<Record>> {
         *pos += n;
         Ok(out)
     };
-    // One [tag][klen][key]([vlen][value]) mutation body, shared by both payload shapes.
     let op = |pos: &mut usize, tag: u8, seq: Seq| -> Result<Record> {
         let klen = u32::from_le_bytes(take(pos, 4)?.try_into().expect("4")) as usize;
         let key = take(pos, klen)?.to_vec();
@@ -833,8 +799,6 @@ mod tests {
             .expect("open wal");
             assert!(recovered.records.is_empty());
 
-            // Concurrent writers can claim sequence numbers in one order and reach the WAL in
-            // another.
             wal.append(&encode_record(
                 2,
                 b"key",
@@ -904,18 +868,15 @@ mod tests {
     fn malformed_batch_records_are_rejected() {
         let ops = vec![(b"key".to_vec(), ValueKind::Value(b"value".to_vec()))];
         let good = encode_batch(1, &ops);
-        // Truncated anywhere inside the body.
         for cut in 9..good.len() {
             assert!(
                 decode_record(&good[..cut]).is_err(),
                 "accepted truncation at {cut}"
             );
         }
-        // Trailing garbage after the declared ops.
         let mut trailing = good.clone();
         trailing.push(0);
         assert!(decode_record(&trailing).is_err());
-        // A batch nested inside a batch.
         let mut nested = 1u64.to_le_bytes().to_vec();
         nested.push(REC_TAG_BATCH);
         nested.extend_from_slice(&1u32.to_le_bytes());

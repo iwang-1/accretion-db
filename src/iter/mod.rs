@@ -30,7 +30,6 @@ impl Eq for HeapHead {}
 
 impl Ord for HeapHead {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Smallest key should be "greatest" so it pops first: reverse the key comparison.
         other
             .key
             .cmp(&self.key)
@@ -92,13 +91,9 @@ impl Iterator for MergeIterator {
     type Item = Entry;
 
     fn next(&mut self) -> Option<Entry> {
-        // The heap head is the smallest remaining key and, among duplicates of
-        // that key, the largest sequence number - i.e. the winner.
         let winner = self.heap.pop()?;
         self.refill(winner.source);
 
-        // Every other head equal to this key is an older version of the same
-        // key: discard it and advance its source.
         while let Some(peek) = self.heap.peek() {
             if peek.key == winner.key {
                 let dup = self.heap.pop().expect("peek just succeeded");

@@ -39,7 +39,6 @@ impl SsTableReader {
             )));
         }
 
-        // Footer: fixed-size, self-checksummed, at the tail of the file.
         let footer = read_exact(&*storage, path, file_len - FOOTER_SIZE as u64, FOOTER_SIZE)?;
         verify_crc(&footer, "footer")?;
         let mut cur = Cursor::new(&footer);
@@ -101,7 +100,6 @@ impl SsTableReader {
             None => return Ok(None),
         };
         let entries = self.load_block(block_idx)?;
-        // Blocks are sorted by key; binary-search within.
         match entries.binary_search_by(|e| e.key.as_slice().cmp(key)) {
             Ok(i) => Ok(Some(entries[i].clone())),
             Err(_) => Ok(None),
@@ -112,7 +110,6 @@ impl SsTableReader {
         if self.index.is_empty() || key < self.index[0].first_key.as_slice() {
             return None;
         }
-        // partition_point gives the count of blocks with first_key <= key.
         let p = self
             .index
             .partition_point(|h| h.first_key.as_slice() <= key);
@@ -185,7 +182,6 @@ impl Iterator for SsTableIter<'_> {
                     self.block_idx += 1;
                 }
                 Err(e) => {
-                    // Stop iteration after surfacing the error once.
                     self.block_idx = self.reader.index.len();
                     self.loaded = false;
                     self.block.clear();

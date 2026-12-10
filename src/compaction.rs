@@ -115,7 +115,6 @@ where
     }
 
     let Some(first_key) = first_key else {
-        // Empty stream: drop the builder without finishing.
         return Ok(None);
     };
     let summary = builder.finish()?;
@@ -156,7 +155,6 @@ fn compact_tier(
 ) -> Result<()> {
     let inputs = &version.tiers[t];
 
-    // Open every input table and materialise it as a merge source.
     let mut expected_keys = 0usize;
     let mut sources: Vec<EntrySource> = Vec::with_capacity(inputs.len());
     for meta in inputs {
@@ -167,13 +165,10 @@ fn compact_tier(
         sources.push(Box::new(entries.into_iter()));
     }
 
-    // Only one compaction runs at a time, so no other thread can add a tier below `t + 1` while this
-    // one runs: the bottom-tier decision made on this snapshot stays true at install.
     let drop_tombstones = output_is_bottom(version, t);
     let out_id = manifest.alloc_table_id();
     let out_path = table_path(manifest.dir(), out_id);
 
-    // Newest-wins merge; at the bottom tier, physically drop tombstones.
     let merged =
         MergeIterator::new(sources).filter(|(_, v)| !(drop_tombstones && v.is_tombstone()));
 
@@ -264,7 +259,6 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(SimFs::with_seed(1));
         let manifest = Manifest::open(Arc::clone(&storage), &dir()).unwrap();
 
-        // Four tier-0 tables, all writing key "k" at increasing seqs.
         for seq in 1..=4u64 {
             flush_table(
                 &storage,
@@ -274,13 +268,11 @@ mod tests {
         }
         assert_eq!(manifest.current().tier_len(0), 4);
 
-        // One pass compacts tier 0 into tier 1.
         assert!(maybe_compact(&storage, &manifest, 4).unwrap());
         let v = manifest.current();
         assert_eq!(v.tier_len(0), 0);
         assert_eq!(v.tier_len(1), 1);
 
-        // The merged table holds the newest value for "k".
         let out_id = v.tiers[1][0].id;
         let reader = open_reader(&storage, &manifest, out_id);
         let e = reader.get(b"k").unwrap().unwrap();
@@ -293,14 +285,11 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(SimFs::with_seed(7));
         let manifest = Manifest::open(Arc::clone(&storage), &dir()).unwrap();
 
-        // Four tables: key "d" is live then tombstoned; "k" is always live.
         flush_table(&storage, &manifest, vec![(b"d".to_vec(), iv(1, "alive"))]);
         flush_table(&storage, &manifest, vec![(b"k".to_vec(), iv(2, "one"))]);
         flush_table(&storage, &manifest, vec![(b"d".to_vec(), tomb(3))]);
         flush_table(&storage, &manifest, vec![(b"k".to_vec(), iv(4, "two"))]);
 
-        // Compacting tier 0 -> tier 1: tier 1 IS the bottom tier, so the "d"
-        // tombstone (and the value it shadows) are dropped entirely.
         assert!(maybe_compact(&storage, &manifest, 4).unwrap());
         let v = manifest.current();
         let out_id = v.tiers[1][0].id;
@@ -320,8 +309,6 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(SimFs::with_seed(9));
         let manifest = Manifest::open(Arc::clone(&storage), &dir()).unwrap();
 
-        // Hand-assemble a version with a populated bottom tier 2 holding a live "d", and four tier-0 tables
-        // that tombstone "d".
         let mut v = Version::empty();
         for seq in 1..=4u64 {
             let meta = write_at(
@@ -332,7 +319,6 @@ mod tests {
             );
             v = v.flushed(meta, seq + 11);
         }
-        // Bottom tier 2 with an older live "d".
         let bottom = write_at(
             &storage,
             &manifest,

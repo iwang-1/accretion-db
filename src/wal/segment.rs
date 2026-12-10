@@ -135,7 +135,6 @@ mod tests {
         let a = segment_path(&dir(), 1);
         let b = segment_path(&dir(), 2);
         let big = segment_path(&dir(), 12345);
-        // Lexicographic order matches numeric order.
         assert!(a < b);
         assert!(b < big);
         assert_eq!(parse_segment_id(&a), Some(1));
@@ -156,7 +155,6 @@ mod tests {
     fn list_sorted_by_id() {
         let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(1));
         let d = dir();
-        // Create out of order.
         Segment::create(&*fs, &d, 3).unwrap();
         Segment::create(&*fs, &d, 1).unwrap();
         Segment::create(&*fs, &d, 2).unwrap();

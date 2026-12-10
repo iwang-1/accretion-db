@@ -96,7 +96,6 @@ impl SsTableBuilder {
             }
         }
 
-        // Seal the current block first if appending this entry would overflow the 4 KiB target.
         let entry_len = encoded_entry_len(key, value);
         if !self.block.is_empty() && self.block.len() + entry_len > BLOCK_SIZE {
             self.seal_block()?;
@@ -140,8 +139,6 @@ impl SsTableBuilder {
     pub fn finish(mut self) -> Result<SsTableSummary> {
         self.seal_block()?;
 
-        // Index block: [num_entries u32] then per entry
-        // [key_len u32][key][offset u64][len u32], then a trailing CRC32.
         let mut index_buf = Vec::new();
         put_u32(&mut index_buf, self.index.len() as u32);
         for e in &self.index {
@@ -157,7 +154,6 @@ impl SsTableBuilder {
         self.storage.append(&self.path, &index_buf)?;
         self.offset += index_len as u64;
 
-        // Bloom block: the encoded filter followed by a trailing CRC32.
         let mut bloom_buf = Vec::new();
         self.bloom.encode(&mut bloom_buf);
         let bloom_crc = crc32fast::hash(&bloom_buf);
@@ -167,7 +163,6 @@ impl SsTableBuilder {
         self.storage.append(&self.path, &bloom_buf)?;
         self.offset += bloom_len as u64;
 
-        // Footer: fixed FOOTER_SIZE bytes, self-checksummed.
         let mut footer = Vec::with_capacity(FOOTER_SIZE);
         put_u64(&mut footer, FOOTER_MAGIC);
         put_u32(&mut footer, FORMAT_VERSION);
@@ -182,7 +177,6 @@ impl SsTableBuilder {
         self.storage.append(&self.path, &footer)?;
         self.offset += footer.len() as u64;
 
-        // One durability barrier for the whole file.
         self.storage.sync_file(&self.path)?;
 
         Ok(SsTableSummary {
@@ -195,7 +189,6 @@ impl SsTableBuilder {
 }
 
 fn encoded_entry_len(key: &[u8], value: ValueRef<'_>) -> usize {
-    // key_len(4) + key + seq(8) + tag(1) + [value_len(4) + value]
     let value_part = match value {
         ValueRef::Put(v) => 4 + v.len(),
         ValueRef::Delete => 0,

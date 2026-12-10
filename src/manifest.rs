@@ -169,7 +169,6 @@ impl Version {
         let id = output.id;
         v.tiers[t + 1].push(Arc::new(output));
         v.next_table_id = v.next_table_id.max(id + 1);
-        // Trim trailing empty tiers so tier count reflects reality.
         while matches!(v.tiers.last(), Some(tier) if tier.is_empty()) {
             v.tiers.pop();
         }
@@ -231,7 +230,6 @@ impl Manifest {
             install_lock: Mutex::new(()),
             next_table_id,
         };
-        // Reclaim table files the recovered manifest does not name.
         manifest.gc_files(false)?;
         Ok(manifest)
     }
@@ -285,13 +283,10 @@ impl Manifest {
     }
 
     fn install_unserialized(&self, new: Version) -> Result<Arc<Version>> {
-        // Keep the allocator past every id an installed version accounts for, whoever built it.
         self.next_table_id
             .fetch_max(new.next_table_id, Ordering::Relaxed);
-        // 1. Persist the new manifest durably (tmp + sync_file + rename + sync_dir).
         write_manifest(&*self.fs, &self.dir, &new)?;
 
-        // 2.
         let new_arc = Arc::new(new);
         {
             let mut inner = self.inner.lock().expect("manifest poisoned");
@@ -302,7 +297,6 @@ impl Manifest {
             inner.obsolete.push(prev);
         }
 
-        // 3.
         self.gc()?;
         Ok(new_arc)
     }
@@ -312,8 +306,6 @@ impl Manifest {
     }
 
     fn gc_files(&self, only_allocated: bool) -> Result<()> {
-        // Compute the set of ids still referenced, dropping obsolete versions
-        // that no reader pins any more (strong_count == 1 means only our vec).
         let (live_ids, allocated_below) = {
             let mut inner = self.inner.lock().expect("manifest poisoned");
             inner.obsolete.retain(|v| Arc::strong_count(v) > 1);
@@ -322,8 +314,6 @@ impl Manifest {
                 ids.extend(v.referenced_ids());
             }
             ids.extend(inner.pending.iter().copied());
-            // Read under the same lock `alloc_table_id` takes, so every id below this bound is either
-            // in `ids` or no longer wanted by anyone.
             let bound = if only_allocated {
                 self.next_table_id.load(Ordering::Relaxed)
             } else {
@@ -332,7 +322,6 @@ impl Manifest {
             (ids, bound)
         };
 
-        // Any *.sst file on disk not in the live set is garbage.
         let mut deleted_any = false;
         for entry in self.fs.list(&self.dir)? {
             if let Some(id) = parse_table_id(&entry) {
@@ -510,7 +499,6 @@ mod tests {
         let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(1));
         let m = Manifest::open(fs.clone(), &dir()).unwrap();
         assert!(m.current().all_tables().next().is_none());
-        // The empty manifest was written durably: reopening finds it.
         let m2 = Manifest::open(fs, &dir()).unwrap();
         assert_eq!(m2.current().next_table_id, 1);
     }
@@ -555,11 +543,9 @@ mod tests {
     #[test]
     fn newest_first_ordering_prefers_young_tier_then_high_id() {
         let mut v = Version::empty();
-        // tier 0 gets ids 1 then 2 (2 newer); then compact tier 0 into tier 1.
         v = v.flushed(meta(1, b"a", b"z"), 1);
         v = v.flushed(meta(2, b"a", b"z"), 2);
         v = v.compacted(0, meta(3, b"a", b"z"));
-        // Now: tier 0 empty, tier 1 = [3].
         v = v.flushed(meta(4, b"a", b"z"), 4);
         let order: Vec<u64> = v.tables_newest_first().iter().map(|t| t.id).collect();
         assert_eq!(order, vec![4, 3], "young tier first, high id first");

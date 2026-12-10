@@ -28,8 +28,6 @@ pub enum ValueKind {
 impl fmt::Debug for ValueKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            // Print the length rather than the bytes: values can be large and
-            // binary, and the length is what matters when eyeballing a dump.
             ValueKind::Value(v) => write!(f, "Value({} bytes)", v.len()),
             ValueKind::Tombstone => f.write_str("Tombstone"),
         }
@@ -227,7 +225,6 @@ impl MemtableSet {
         if let Some(v) = st.active.get(key) {
             return Some(v.clone());
         }
-        // Newest frozen table first.
         for table in st.frozen.iter().rev() {
             if let Some(v) = table.get(key) {
                 return Some(v.clone());

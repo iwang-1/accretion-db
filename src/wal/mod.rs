@@ -91,17 +91,14 @@ impl Wal {
         dir: &Path,
         options: WalOptions,
     ) -> StorageResult<(Wal, Recovered)> {
-        // Recover first so we know the tail segment and its clean length.
         let recovered = recover(&*fs, dir)?;
 
-        // If the tail ended dirty, truncate it to the clean prefix.
         if recovered.stop_reason != StopReason::Clean {
             if let Some(tail) = recovered.tail_segment {
                 truncate_tail(&*fs, dir, tail, recovered.tail_valid_len)?;
             }
         }
 
-        // Choose the active segment: reopen the tail if present, else create #1.
         let active = match segment::list_segments(&*fs, dir)?.last() {
             Some((id, _)) => Segment::open(&*fs, dir, *id)?,
             None => {
@@ -134,11 +131,9 @@ impl Wal {
         let existing = segment::list_segments(&*self.fs, &self.dir)?;
         let next_id = existing.iter().map(|(id, _)| *id).max().unwrap_or(0) + 1;
 
-        // Create the replacement first and make its directory entry durable.
         let fresh = Segment::create(&*self.fs, &self.dir, next_id)?;
         self.fs.sync_dir(&self.dir)?;
 
-        // Now retire the old segments (including the previously-active one).
         for (_, path) in &existing {
             self.fs.delete(path)?;
         }
@@ -174,7 +169,6 @@ impl Wal {
     }
 
     fn commit_group(&self, frame: Vec<u8>) -> StorageResult<()> {
-        // 1. Enqueue and claim a sequence number.
         let my_seq = {
             let mut c = self.coord.lock().expect("wal coord poisoned");
             c.next_seq += 1;
@@ -189,7 +183,6 @@ impl Wal {
                 return Ok(()); // a leader already made our record durable
             }
             if c.leader_active {
-                // Another writer is syncing; park until the batch completes.
                 let guard = self
                     .batch_done
                     .wait(c)
@@ -204,18 +197,14 @@ impl Wal {
             let batch: Vec<(u64, Vec<u8>)> = std::mem::take(&mut c.queue);
             drop(c);
 
-            // A leader is chosen only when synced_through < my_seq and my frame
-            // was enqueued, so the queue is non-empty here.
             let highest = batch.last().map(|(s, _)| *s).unwrap_or(my_seq);
             let io = self.write_batch(&batch);
 
-            // 3.
             let mut c = self.coord.lock().expect("wal coord poisoned");
             c.leader_active = false;
             match &io {
                 Ok(()) => c.synced_through = c.synced_through.max(highest),
                 Err(_) => {
-                    // The batch was not made durable.
                     let mut restored = batch;
                     restored.extend(std::mem::take(&mut c.queue));
                     c.queue = restored;
@@ -244,7 +233,6 @@ impl Wal {
             return Ok(());
         }
         let next_id = w.active.id() + 1;
-        // Ensure the segment we are leaving is durable before abandoning it.
         w.active.sync(&*self.fs)?;
         let seg = Segment::create(&*self.fs, &self.dir, next_id)?;
         self.fs.sync_dir(&self.dir)?;
@@ -324,7 +312,6 @@ mod tests {
         for _ in 0..20 {
             wal.append(b"0123456789").expect("append");
         }
-        // Multiple segments now exist and the active id has advanced.
         assert!(wal.active_segment_id() > 1);
         let segs = segment::list_segments(&*fs, &dir()).unwrap();
         assert!(
@@ -333,7 +320,6 @@ mod tests {
             segs.len()
         );
 
-        // Records survive reopen across the segment boundary in order.
         drop(wal);
         let (_wal2, rec) = open(fs, Durability::Always);
         assert_eq!(rec.records.len(), 20);
@@ -366,7 +352,6 @@ mod tests {
         let wal = Arc::try_unwrap(wal).expect("sole owner");
         drop(wal);
         let (_wal2, rec) = open(fs, Durability::GroupCommit);
-        // Every one of threads*per_thread acked records is present exactly once.
         assert_eq!(rec.records.len(), threads * per_thread);
         let mut seen: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
         for r in &rec.records {

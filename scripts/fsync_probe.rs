@@ -96,7 +96,6 @@ fn run(cfg: &Config) -> std::io::Result<()> {
 
     let total = cfg.iters + WARMUP;
     for i in 0..total {
-        // Overwrite the same 4 KiB in place, then time just the durability call.
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&block)?;
 
@@ -104,7 +103,6 @@ fn run(cfg: &Config) -> std::io::Result<()> {
         file.sync_data()?;
         let d_data = t0.elapsed();
 
-        // Dirty the page again so sync_all has real work (data + metadata).
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&block)?;
         let t1 = Instant::now();
@@ -119,7 +117,6 @@ fn run(cfg: &Config) -> std::io::Result<()> {
 
     let dir_ns = probe_dir_fsync(&cfg.dir, cfg.iters)?;
 
-    // Best-effort cleanup; a leftover probe file is harmless.
     drop(file);
     let _ = std::fs::remove_file(&path);
 

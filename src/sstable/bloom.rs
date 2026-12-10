@@ -22,10 +22,8 @@ impl BloomFilter {
     pub fn new(expected_keys: usize, bits_per_key: usize) -> Self {
         let n = expected_keys.max(1);
         let target_bits = n.saturating_mul(bits_per_key).max(64);
-        // Round up to a whole number of bytes.
         let num_bytes = target_bits.div_ceil(8);
         let num_bits = (num_bytes * 8) as u32;
-        // k = (m/n) ln 2, from the FPR-minimising derivation in the module docs.
         let k = ((num_bits as f64 / n as f64) * std::f64::consts::LN_2).round() as i64;
         let num_hashes = k.clamp(1, 30) as u32;
         BloomFilter {
@@ -39,7 +37,6 @@ impl BloomFilter {
         let h = xxh3_128(key);
         let h1 = h as u64;
         let m = self.num_bits as u64;
-        // Non-zero step in [1, m); a zero step would probe one bit k times.
         let h2 = ((h >> 64) as u64) % (m - 1) + 1;
         (h1, h2)
     }
@@ -138,13 +135,10 @@ mod tests {
 
     #[test]
     fn sizing_matches_derivation() {
-        // 10 bits/key should pick k = round(10 ln2) = round(6.93) = 7, and
-        // m ≈ 10 000 bits rounded up to a whole byte (not a power of two).
         let bloom = BloomFilter::new(1000, 10);
         assert_eq!(bloom.num_hashes(), 7);
         assert_eq!(bloom.num_bits() % 8, 0);
         assert!(bloom.num_bits() >= 1000 * 10);
-        // Byte-aligned, not power-of-two: no more than a byte of slack.
         assert!(bloom.num_bits() < 1000 * 10 + 8);
     }
 
@@ -164,8 +158,6 @@ mod tests {
 
     #[test]
     fn measured_fpr_near_theoretical() {
-        // Insert n keys, query a disjoint key set, and confirm the empirical
-        // FPR is in the neighbourhood of the theoretical (1 - e^(-kn/m))^k.
         let n = 10_000usize;
         let bits_per_key = 10;
         let mut bloom = BloomFilter::new(n, bits_per_key);
@@ -184,7 +176,6 @@ mod tests {
             }
         }
         let measured = fp as f64 / trials as f64;
-        // Loose bound: measured within 2x of theoretical (and both small).
         assert!(
             measured < theoretical * 2.0 + 0.005,
             "measured FPR {measured} far exceeds theoretical {theoretical}"

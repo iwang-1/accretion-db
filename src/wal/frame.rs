@@ -105,14 +105,12 @@ mod tests {
     #[test]
     fn short_header_is_truncated() {
         let frame = encode(b"payload");
-        // Only 3 bytes of the 8-byte header present.
         assert_eq!(decode(&frame[..3], 0), Err(FrameError::Truncated));
     }
 
     #[test]
     fn short_payload_is_truncated() {
         let frame = encode(b"0123456789");
-        // Header intact, payload cut in half.
         let cut = HEADER_SZ + 5;
         assert_eq!(decode(&frame[..cut], 0), Err(FrameError::Truncated));
     }
@@ -120,7 +118,6 @@ mod tests {
     #[test]
     fn flipped_payload_bit_is_bad_crc() {
         let mut frame = encode(b"important");
-        // Flip a bit inside the payload region, leaving length intact.
         frame[HEADER_SZ] ^= 0x01;
         assert_eq!(decode(&frame, 0), Err(FrameError::BadCrc));
     }

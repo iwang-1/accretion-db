@@ -154,8 +154,6 @@ impl SimFs {
     fn crash_locked(st: &mut SimState) -> CrashReport {
         let ops_before_crash = st.op_count;
 
-        // Identify the tear target: the most recent append, but only if its file will still exist on disk
-        // (its directory entry is durable) and it actually carries unsynced tail bytes.
         let mut report = CrashReport {
             ops_before_crash,
             ..Default::default()
@@ -184,7 +182,6 @@ impl SimFs {
             let durable_len = inode.durable.len();
             let tail_len = (inode.live.len() - durable_len) as u64;
             let tail: Vec<u8> = inode.live[durable_len..].to_vec();
-            // Choose how the tail is mangled.
             let mode = match st.rng.gen_range(0u8..3) {
                 0 => TearMode::Drop,
                 1 => TearMode::Truncate,
@@ -194,14 +191,12 @@ impl SimFs {
             let tail_kept: u64 = match mode {
                 TearMode::Drop => 0,
                 TearMode::Truncate => {
-                    // A torn write keeps a prefix of the tail: [0, tail_len].
                     let k = st.rng.gen_range(0..=tail_len as usize);
                     kept.extend_from_slice(&tail[..k]);
                     k as u64
                 }
                 TearMode::BitFlip => {
                     kept.extend_from_slice(&tail);
-                    // Flip one bit somewhere in the unsynced tail region.
                     let bit = st.rng.gen_range(0..(tail_len * 8)) as usize;
                     let byte = durable_len + bit / 8;
                     kept[byte] ^= 1 << (bit % 8);
@@ -218,7 +213,6 @@ impl SimFs {
                 .durable = kept;
         }
 
-        // Revert every inode and path to its durable image.
         for inode in st.inodes.values_mut() {
             inode.live = inode.durable.clone();
             inode.last_append_seq = None;
@@ -288,7 +282,6 @@ impl Storage for SimFs {
         let inode_id = st.next_inode;
         st.next_inode += 1;
         st.inodes.insert(inode_id, InodeState::default());
-        // Keep any old durable directory entry intact.
         st.files.entry(path.to_path_buf()).or_default().live_inode = Some(inode_id);
         Self::bump(&mut st);
         Ok(())
@@ -392,7 +385,6 @@ impl Storage for SimFs {
             if !is_child_of(path, dir) {
                 continue;
             }
-            // Commit the live directory entry exactly.
             entry.durable_inode = entry.live_inode;
         }
         st.files
@@ -411,7 +403,6 @@ impl Storage for SimFs {
             .and_then(|entry| entry.live_inode)
             .ok_or_else(|| StorageError::NotFound(from.to_path_buf()))?;
         if from != to {
-            // Move the live directory link to the same inode generation.
             st.files.entry(to.to_path_buf()).or_default().live_inode = Some(inode_id);
             st.files.get_mut(from).expect("source present").live_inode = None;
         }
@@ -429,8 +420,6 @@ impl Storage for SimFs {
                 .get_mut(path)
                 .filter(|entry| entry.live_inode.is_some())
                 .ok_or_else(|| StorageError::NotFound(path.to_path_buf()))?;
-            // Volatile until a `sync_dir`: the durable path can still point to
-            // the old inode generation after this live link disappears.
             entry.live_inode = None;
         }
         Self::collect_unreferenced_inodes(&mut st);
@@ -446,7 +435,6 @@ impl Storage for SimFs {
             .filter(|(path, entry)| entry.live_inode.is_some() && is_child_of(path, dir))
             .map(|(path, _)| path.clone())
             .collect();
-        // `files` is a BTreeMap, so iteration - and thus this list - is sorted.
         Ok(out)
     }
 
@@ -499,25 +487,19 @@ mod tests {
         fs.sync_file(&p).expect("sync"); // promote "durable-" to durable
         fs.append(&p, b"buffered").expect("append 2"); // stays buffered
 
-        // In-process, both parts are visible.
         assert_eq!(read_all(&fs, &p), b"durable-buffered");
 
-        // Force a full drop of the unsynced tail (Drop is a possible outcome;
-        // assert against the reported mode rather than assuming it).
         let report = fs.crash();
-        // ops: create, sync_dir, append, sync_file, append.
         assert_eq!(report.ops_before_crash, 5);
         // Only the synced prefix can survive; a torn tail never exceeds it.
         let survived = read_all(&fs, &p);
         assert!(survived.starts_with(b"durable-"));
         assert!(survived.len() >= b"durable-".len());
-        // Whatever survived beyond the prefix is a torn fragment of "buffered".
         assert!(survived.len() <= b"durable-buffered".len());
     }
 
     #[test]
     fn torn_append_keeps_prefix() {
-        // Find a seed that yields a partial (non-empty, non-full) truncation.
         for seed in 0..2000u64 {
             let fs = SimFs::with_seed(seed);
             let p = setup_synced_file(&fs, "wal");
@@ -539,7 +521,6 @@ mod tests {
         let p = root().join("ghost");
         fs.create(&p).expect("create");
         fs.append(&p, b"data").expect("append");
-        // No sync_dir, so the entry is volatile.
         fs.crash();
         assert!(matches!(fs.open(&p), Err(StorageError::NotFound(_))));
         assert!(fs.list(&root()).expect("list").is_empty());
@@ -562,13 +543,11 @@ mod tests {
         let man = root().join("MANIFEST");
         let tmp = root().join("MANIFEST.tmp");
 
-        // Install v1 durably.
         fs.create(&man).expect("create v1");
         fs.append(&man, b"VERSION-1").expect("append v1");
         fs.sync_file(&man).expect("sync v1");
         fs.sync_dir(&root()).expect("dir-sync v1");
 
-        // Atomically replace with v2 over the existing durable MANIFEST.
         fs.create(&tmp).expect("create tmp");
         fs.append(&tmp, b"VERSION-2222").expect("append v2");
         fs.sync_file(&tmp).expect("sync tmp");

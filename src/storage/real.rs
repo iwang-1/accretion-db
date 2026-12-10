@@ -53,8 +53,6 @@ impl Storage for RealFs {
             .append(true)
             .open(path)
             .map_err(|e| map_io(path, e))?;
-        // In append mode every write goes to the current end; the offset the
-        // data lands at is the length just before we write.
         let offset = f.metadata().map_err(|e| map_io(path, e))?.len();
         f.write_all(data).map_err(|e| map_io(path, e))?;
         Ok(offset)
@@ -83,7 +81,6 @@ impl Storage for RealFs {
         let mut f = File::open(path).map_err(|e| map_io(path, e))?;
         f.seek(SeekFrom::Start(offset))
             .map_err(|e| map_io(path, e))?;
-        // `read` may return short; loop until buf is full or EOF.
         let mut filled = 0;
         while filled < buf.len() {
             match f.read(&mut buf[filled..]) {
@@ -105,8 +102,6 @@ impl Storage for RealFs {
     }
 
     fn sync_dir(&self, dir: &Path) -> StorageResult<()> {
-        // On Unix, opening a directory read-only and fsyncing its handle makes pending directory-entry
-        // changes (rename/create/delete) durable.
         let f = File::open(dir).map_err(|e| map_io(dir, e))?;
         f.sync_all().map_err(|e| map_io(dir, e))
     }
@@ -163,7 +158,6 @@ mod tests {
         assert_eq!(n, 11);
         assert_eq!(&buf, b"hello world");
 
-        // Positional overwrite within bounds; past-end is rejected.
         fs.write_at(&a, 0, b"HELLO").expect("write_at");
         let mut head = [0u8; 5];
         fs.read_at(&a, 0, &mut head).expect("read head");
@@ -177,7 +171,6 @@ mod tests {
         fs.sync_file(&a).expect("sync_file");
         fs.sync_dir(dir.path()).expect("sync_dir");
 
-        // Atomic rename, then confirm the namespace reflects it.
         let b = dir.path().join("b.log");
         fs.rename(&a, &b).expect("rename");
         fs.sync_dir(dir.path()).expect("sync_dir after rename");
@@ -185,7 +178,6 @@ mod tests {
         fs.open(&b).expect("open renamed");
         assert_eq!(fs.list(dir.path()).expect("list"), vec![b.clone()]);
 
-        // Delete and confirm removal.
         fs.delete(&b).expect("delete");
         assert!(fs.list(dir.path()).expect("list empty").is_empty());
         assert!(matches!(fs.len(&b), Err(StorageError::NotFound(_))));

@@ -68,12 +68,10 @@ pub fn recover(fs: &dyn Storage, dir: &Path) -> StorageResult<Recovered> {
         result.stop_reason = reason;
 
         let is_last = idx + 1 == segments.len();
-        // If a non-final segment stops early, the tail it produced is where the log truly ends.
         if reason != StopReason::Clean {
             let _ = before; // records already pushed are the valid prefix
             break;
         }
-        // A clean, fully-consumed non-final segment: continue to the next.
         if !is_last {
             continue;
         }
@@ -98,7 +96,6 @@ pub fn truncate_tail(
     let keep = &buf[..valid_len as usize];
 
     let tmp = tmp_path(dir, tail_segment);
-    // Replace any stale tmp from a prior interrupted truncate.
     let _ = fs.delete(&tmp);
     fs.create(&tmp)?;
     fs.append(&tmp, keep)?;
@@ -173,7 +170,6 @@ mod tests {
         let fs: Arc<dyn Storage> = Arc::new(SimFs::with_seed(1));
         let mut seg = Segment::create(&*fs, &dir(), 1).unwrap();
         seg.append(&*fs, &encode(b"good")).unwrap();
-        // A partial frame: write only part of an encoded frame's bytes.
         let partial = encode(b"torn-away");
         seg.append(&*fs, &partial[..5]).unwrap();
         seg.sync(&*fs).unwrap();
@@ -215,8 +211,6 @@ mod tests {
         assert_eq!(r.stop_reason, StopReason::Truncated);
         truncate_tail(&*fs, &dir(), r.tail_segment.unwrap(), r.tail_valid_len).unwrap();
 
-        // After truncation the segment holds exactly the valid prefix and a
-        // re-recovery is fully clean.
         let r2 = recover(&*fs, &dir()).unwrap();
         assert_eq!(r2.records, vec![b"good".to_vec()]);
         assert_eq!(r2.stop_reason, StopReason::Clean);
