@@ -1,4 +1,10 @@
-# Release-candidate adversarial verification
+# Historical release-candidate verification
+
+> This archived review predates index-seeking scans, background compaction,
+> batch publication, snapshots and streaming scans. Counts, source locations
+> and limitations below describe the earlier candidate. For the current engine,
+> see the [test instructions](../README.md#quickstart) and
+> [design notes](../DESIGN_NOTES.md).
 
 Post-fix re-verification of the quantitative and factual claims in `README.md`,
 `DESIGN_NOTES.md`, `FORMAT.md`, `benchmarks/RESULTS.md`, and `BUGS_FOUND.md`

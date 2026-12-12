@@ -43,10 +43,19 @@ not across the durable wait (this phasing is the fix for BUGS_FOUND #3):
    see FORMAT.md) and call `wal.append`. This is exactly where concurrent
    `GroupCommit` writers meet and share one leader `fsync`; because the db mutex
    is released, a second writer can enqueue into the same batch.
-3. *Re-locked:* apply to the active memtable via `insert_if_newer` (seq-guarded,
-   so an older ack landing late cannot clobber a newer value), clear the in-flight
-   mark, and - if the memtable crossed its size threshold - freeze it and run the
-   synchronous flush/compaction.
+3. *Re-locked:* publish in reserved sequence order. A completed batch that
+   arrives early waits in a map keyed by its first sequence number. The writer
+   filling the gap drains the contiguous run and wakes the waiters. Each batch
+   holds one memtable write guard across all its mutations. A failed append
+   advances the sequence cursor without publishing mutations. Writers can
+   experience head-of-line blocking here if the earliest append is slow.
+
+This ordering matters when batches overlap. If an earlier batch writes A and B
+and a later one writes B and C, a per-key sequence check alone could show the
+later B and C before A. Publishing whole batches in order prevents that mixed
+view. A regression in [db.rs](src/db.rs) holds the earlier slot open and lets
+a later WAL call finish first. Recovery still uses `insert_if_newer` because the
+physical WAL order can differ from the logical sequence order.
 
 The `put` returns only after the WAL commit contract for the configured mode is
 met, so *return implies durable* in `Always`/`GroupCommit`. Freeze is atomic: the
@@ -59,7 +68,7 @@ log before it reaches the memtable.
 
 **Read.** `Db::get` checks, newest state first: the active memtable, then each
 frozen memtable, then SSTables newest-first (youngest tier first, and within a
-tier the highest file id first - `Version::tables_newest_first`). The first hit
+tier the most recently installed table first). The first hit
 wins, because newer state shadows older; a tombstone hit returns `None`
 immediately (an acked delete must hide any older value below it). Per table the
 probe order is: skip if the sought key is outside the table's `[first_key,
@@ -71,23 +80,46 @@ is the same set of sources fed into a k-way **merge iterator** (`src/iter/`) tha
 yields keys in order, newest-wins per key, dropping tombstoned keys - verified
 against a `BTreeMap` reference model.
 
-**Scans seek the sparse index.** `Db::scan` first skips every table whose
-`[first_key, last_key]` cannot intersect the range, with no file I/O. For the rest,
-`SsTableReader::iter_from(start)` uses the same sparse-index search as `get` to
-begin at the one block that can hold the range start, and the scan stops decoding
-at the first key past the range end. So a scan's cost follows the width of the
-range rather than the size of the data set. Entries are still collected per table
-before the merge, so a corrupt block surfaces as an error from `scan()` itself, as
-before.
+### Snapshots and streaming scans
 
-Until this change a scan started every table at block 0 and decoded every block,
-filtering afterwards: a 500-key window over 50k keys cost the whole data set
-(15.6 ms on the disclosed host). RESULTS.md §4 has before/after numbers measured
-on one host. The scan semantics were already correct; the change is to cost only,
-and `tests/engine.rs::scan_matches_model_for_every_bound_kind` pins it: 3,000
-random ranges over all nine combinations of included/excluded/unbounded ends, plus
-ranges that start or end exactly on every table's boundary keys, each compared
-with a `BTreeMap` model over 16 separate SSTables.
+`Db::snapshot` pins the active and frozen maps and the current `Arc<Version>`
+while holding the memtable read guard. A flush may already have installed
+a table. Until the guard drops, it cannot discard the corresponding frozen
+map. Seeing both copies is harmless because the merge deduplicates by key and
+sequence. Seeing neither would lose data. No lock remains held during disk I/O.
+
+The active map uses `Arc::make_mut`. A snapshot costs a handful of references.
+The next write to a shared map copies that map once. A frozen map never changes,
+and a pinned version prevents GC of the old SSTables. Reader cache entries
+track their table metadata weakly. Opening a new reader discards cached indexes
+and Bloom filters whose metadata is no longer live.
+
+Both range APIs eliminate tables outside the requested interval. The sparse
+index locates the first candidate block and the first block beyond the upper
+bound. An excluded endpoint at a block boundary costs no extra block read.
+`Db::scan_stream` copies matching in-memory entries at capture time.
+`Snapshot::scan_stream` can borrow the immutable maps and clone rows only as
+needed. `Db::scan` and `Snapshot::scan` collect the live output first so an
+error still reaches the caller before iteration.
+
+A [fallible heap merge](src/iter/mod.rs) orders heads by key and descending
+sequence number. After extracting a winner, it queues all sources with that key
+for refill on the *next* call. A caller stopping exactly at a block boundary
+can return the final valid row without reading the next block. An input error
+terminates the whole merge. Continuing with a missing source could expose an old
+value shadowed by an unread tombstone.
+
+[Compaction](src/compaction.rs) reuses the same merge, retaining tombstones
+when a deeper tier can still contain older versions. Its input payload working
+set scales with the number of input blocks open at once. It also needs the
+indexes, Bloom filters and output builder. A late read error releases the
+partial file ID and leaves the manifest unchanged.
+
+The [range model](tests/engine.rs) covers 3,000 random bound combinations.
+[Snapshot tests](tests/snapshots.rs) retain old views across rewrites, inject
+a data-block CRC failure and race readers against four batch writers.
+[The page benchmark](benchmarks/RESULTS.md#first-page-reads) separates range
+seeking from early termination.
 
 ## Group-commit math
 

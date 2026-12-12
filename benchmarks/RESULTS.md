@@ -1,13 +1,10 @@
 # Benchmark results
 
-All numbers here were produced on the build host described below, by the
-committed tooling (`scripts/fsync_probe.rs`, `target/release/accretion-bench`,
-`scripts/run_matrix.sh`). Every raw run is preserved under
-[`benchmarks/raw/`](raw/); the tables quote the **median of 5 runs** (3 for the
-slowest full-engine cells) with min/max noted where the spread matters. Nothing
-in this file is hand-tuned - re-running `scripts/run_matrix.sh` regenerates the
-raw inputs. Where a result is *worse* than sled it is still published (see
-§6): the honesty of the comparison is the point.
+The original Linux matrix is archived under [raw](raw/). Most rows report
+medians of five runs, with three for the slowest full-engine cells. Later macOS
+experiments identify their host and commands separately. The [first-page
+experiment](#first-page-reads) uses the snapshot and streaming implementation.
+Earlier performance results predate that change.
 
 ## 1. Host + disk disclosure
 
@@ -20,7 +17,7 @@ raw inputs. Where a result is *worse* than sled it is still published (see
 | Filesystem | ext4 on NVMe (`/dev/nvme0n1p1`, mounted `noatime`) |
 | Toolchain | rustc 1.95.0, `--release` (opt-level 3, `debug = true` for symbols) |
 | Data dir | fresh temp dir per run on the ext4 NVMe volume above |
-| Measured | **2026-07-13** (the date every raw run under `benchmarks/raw/` was captured on this host) |
+| Measured | **2026-07-13** (original Linux matrix) |
 
 No page-cache dropping is performed (the host has no root); the read benchmarks
 are therefore **warm-page-cache** reads, disclosed as such in §4.
@@ -169,15 +166,9 @@ median of 5:
 | pairs *returned*/sec | ≈ 31,500 (63 × the 500-key window) |
 | per-scan p50 | 15.6 ms |
 
-Raw [`raw/b3_scan.txt`](raw/). **What this number actually measures.** `Db::scan`
-(`src/db.rs`) feeds a k-way merge from the memtables plus *every* SSTable, and for
-each table it walks `SsTableReader::iter()`, which starts at block 0 and decodes
-every block in the file (`src/sstable/reader.rs`), keeping only the entries inside
-the range. The scan path does **not** seek via the sparse index the way `get`
-does, so per-scan latency is set by the total size of all tables rather than by the
-window width - the 15.6 ms is the cost of decoding the whole 50k-key data set once
-per scan. The ≈31,500 figure is therefore pairs *returned* per second, not pairs
-examined, and it should not be read as a per-pair scan cost.
+In the [original B3 implementation](raw/b3_scan.txt), each scan decoded every
+table from its first block and then filtered to the requested window. The 15.6 ms
+covered all 50,000 keys. The pairs-per-second figure counts rows returned.
 
 **Update: index-seeking scans.** `Db::scan` now skips tables whose key range
 misses the window, seeks the sparse index to the block holding the window's
@@ -210,6 +201,31 @@ bits/key, k = 7, 100,000 disjoint probes):
 
 Measured FPR sits just under theoretical, as expected for a well-mixed
 double-hashing filter.
+
+### First-page reads
+
+Run `cargo run --locked --release --example scan_pages` from the crate root.
+[Source](../examples/scan_pages.rs) · [Raw output](raw/scan_pages_arm64_macos.txt)
+
+The workload creates four interleaved SSTables on a temporary real filesystem.
+The keys are big-endian u32s from 0 to 65,535 and each value is 100 bytes. A
+full scan warms the reader metadata and page cache first. Each trial fetches the
+first ten rows and checks them against the same bounded range. The harness
+rotates case order and counts calls and bytes at the `Storage::read_at` boundary.
+
+| Query | Calls | Bytes | Median over 7 trials |
+|---|---:|---:|---:|
+| Eager full range, consume ten | 1,988 | 7,937,808 | 34,604 µs |
+| Stream full range, consume ten | 4 | 15,988 | 113 µs |
+| Eager range ending before key ten | 4 | 15,988 | 87 µs |
+
+The first two calls request the same unbounded key interval. The third supplies
+extra information by naming the upper endpoint. Each table contributes to the
+first page. The stream reads one block per table, matching the bounded query.
+These are logical block reads on macOS 27.2.1 arm64, Rust 1.100.0 in release
+mode. Wall times include the storage wrapper and can vary with other activity.
+They do not measure cold storage latency. CI checks the block counts and row
+equality without imposing timing thresholds.
 
 ## 5. Crash-consistency counts
 

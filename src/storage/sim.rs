@@ -134,8 +134,7 @@ impl SimFs {
         self.state.lock().expect("simfs poisoned").crash_after = Some(n);
     }
 
-    /// The [`CrashReport`] from the most recent [`crash`](SimFs::crash), if one has occurred (including one
-    /// fired by [`arm_crash_after`]). [`arm_crash_after`]: SimFs::arm_crash_after.
+    /// The latest [`CrashReport`], including crashes triggered by [`SimFs::arm_crash_after`].
     pub fn last_report(&self) -> Option<CrashReport> {
         self.state
             .lock()
