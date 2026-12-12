@@ -64,7 +64,11 @@ fn run_against_model_with(ops: &[Op], mode: Durability, seed: u64, background: b
     let db = Db::open_on(fs, std::path::Path::new("/db"), opts).expect("open db");
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
 
-    for op in ops {
+    let mut history = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if i % 23 == 0 {
+            history.push((db.snapshot(), model.clone()));
+        }
         match op {
             Op::Put(k, v) => {
                 db.put(k, v).expect("put");
@@ -107,6 +111,26 @@ fn run_against_model_with(ops: &[Op], mode: Durability, seed: u64, background: b
     let model_full: Vec<(Vec<u8>, Vec<u8>)> =
         model.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     assert_eq!(full, model_full, "final full scan mode={mode:?}");
+
+    for (view, expected) in history {
+        let observed = view
+            .scan_stream(..)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for (k, v) in &expected {
+            assert_eq!(
+                view.get(k).unwrap().as_ref(),
+                Some(v),
+                "snapshot get({k:?})"
+            );
+        }
+        assert_eq!(
+            observed,
+            expected.into_iter().collect::<Vec<_>>(),
+            "snapshot mode={mode:?}"
+        );
+    }
 }
 
 proptest! {

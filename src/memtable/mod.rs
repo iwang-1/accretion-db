@@ -1,5 +1,5 @@
 //! The in-memory write buffer: a sorted `BTreeMap` behind an `RwLock`, with a size-triggered *atomic
-//! freeze* that keeps concurrent reads correct while a frozen buffer is being flushed to an SSTable. # Shape *.
+//! freeze* that keeps concurrent reads correct while a frozen buffer is being flushed to an SSTable.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -82,7 +82,7 @@ impl InternalValue {
 }
 
 /// A single sorted in-memory table.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Memtable {
     map: BTreeMap<Vec<u8>, InternalValue>,
     /// Approximate live byte count: sum over entries of key + payload + a fixed per-entry overhead.
@@ -160,6 +160,13 @@ impl Memtable {
             .collect()
     }
 
+    pub(crate) fn range_entries(
+        &self,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> impl Iterator<Item = Entry> + '_ {
+        self.map.range(range).map(|(k, v)| (k.clone(), v.clone()))
+    }
+
     /// Clone the entries whose keys fall in `range` into an owned, key-sorted
     /// `Vec` - a bounded snapshot for a forward range scan.
     pub fn range_snapshot<R>(&self, range: R) -> Vec<Entry>
@@ -184,7 +191,7 @@ impl fmt::Debug for Memtable {
 
 #[derive(Debug, Default)]
 struct MemState {
-    active: Memtable,
+    active: Arc<Memtable>,
     /// Frozen tables awaiting flush, oldest first (newest pushed at the back).
     frozen: Vec<Arc<Memtable>>,
 }
@@ -209,13 +216,39 @@ impl MemtableSet {
     /// Insert or overwrite `key` in the active table.
     pub fn insert(&self, key: Vec<u8>, val: InternalValue) {
         let mut st = self.state.write().expect("memtable lock poisoned");
-        st.active.insert(key, val);
+        Arc::make_mut(&mut st.active).insert(key, val);
     }
 
     /// Insert `key` into the active table only if `val` is newer (by seq) than the value currently there.
     pub fn insert_if_newer(&self, key: Vec<u8>, val: InternalValue) {
         let mut st = self.state.write().expect("memtable lock poisoned");
-        st.active.insert_if_newer(key, val);
+        Arc::make_mut(&mut st.active).insert_if_newer(key, val);
+    }
+
+    /// Whole batches become visible in one step. Only a writer sharing an active
+    /// table with a snapshot pays for a copy.
+    pub(crate) fn apply(&self, first_seq: Seq, ops: Vec<(Vec<u8>, ValueKind)>) {
+        let mut st = self.state.write().expect("memtable lock poisoned");
+        let active = Arc::make_mut(&mut st.active);
+        for (i, (key, kind)) in ops.into_iter().enumerate() {
+            active.insert_if_newer(
+                key,
+                InternalValue {
+                    seq: first_seq + i as Seq,
+                    kind,
+                },
+            );
+        }
+    }
+
+    /// Pin the manifest inside this read guard. A flush can install a new version,
+    /// but cannot remove a frozen table or freeze the next batch while we capture it.
+    pub(crate) fn with_tables<T>(
+        &self,
+        read: impl FnOnce(&Arc<Memtable>, &[Arc<Memtable>]) -> T,
+    ) -> T {
+        let st = self.state.read().expect("memtable lock poisoned");
+        read(&st.active, &st.frozen)
     }
 
     /// Resolve `key` to its newest version across active + frozen tables, or `None` if no table mentions
@@ -260,7 +293,7 @@ impl MemtableSet {
     /// returns an `Arc` to the just-frozen table.
     pub fn freeze(&self) -> Arc<Memtable> {
         let mut st = self.state.write().expect("memtable lock poisoned");
-        let frozen = Arc::new(std::mem::take(&mut st.active));
+        let frozen = std::mem::take(&mut st.active);
         st.frozen.push(Arc::clone(&frozen));
         frozen
     }
@@ -272,7 +305,7 @@ impl MemtableSet {
         if st.active.is_empty() || st.active.approx_bytes() < self.max_bytes {
             return None;
         }
-        let frozen = Arc::new(std::mem::take(&mut st.active));
+        let frozen = std::mem::take(&mut st.active);
         st.frozen.push(Arc::clone(&frozen));
         Some(frozen)
     }

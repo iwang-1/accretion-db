@@ -77,7 +77,7 @@ jobs:
       - name: Component integration tests
         run: >
           cargo test --locked
-          --test engine --test wal --test sstable --test simfs --test harness
+          --test engine --test snapshots --test wal --test sstable --test simfs --test harness
 
       # The whole engine vs a BTreeMap reference model (proptest, capped by
       # PROPTEST_CASES for CI).
@@ -110,6 +110,9 @@ jobs:
       # Criterion in --test mode executes each benchmark exactly once and checks only that it runs.
       - name: Criterion micro-benches (smoke, --test)
         run: cargo bench --locked --bench hot_paths -- --test
+
+      - name: Verify first-page reads against the bounded range
+        run: cargo run --locked --release --example scan_pages
 
       # Build and run the closed-loop throughput driver on a tiny workload to prove the bin and its engine
       # path stay wired up.

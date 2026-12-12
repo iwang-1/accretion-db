@@ -1,0 +1,26 @@
+keys=65536 key_bytes=4 value_bytes=100 tables=4 page=10 runs=7
+warm metadata and page cache, read_at calls and bytes, elapsed microseconds
+1 eager.take calls=1988 bytes=7937808 us=41942
+1 stream.take calls=4 bytes=15988 us=129
+1 eager.bounded calls=4 bytes=15988 us=87
+2 stream.take calls=4 bytes=15988 us=67
+2 eager.bounded calls=4 bytes=15988 us=88
+2 eager.take calls=1988 bytes=7937808 us=37187
+3 eager.bounded calls=4 bytes=15988 us=133
+3 eager.take calls=1988 bytes=7937808 us=34350
+3 stream.take calls=4 bytes=15988 us=113
+4 eager.take calls=1988 bytes=7937808 us=34475
+4 stream.take calls=4 bytes=15988 us=111
+4 eager.bounded calls=4 bytes=15988 us=76
+5 stream.take calls=4 bytes=15988 us=61
+5 eager.bounded calls=4 bytes=15988 us=63
+5 eager.take calls=1988 bytes=7937808 us=34406
+6 eager.bounded calls=4 bytes=15988 us=115
+6 eager.take calls=1988 bytes=7937808 us=36402
+6 stream.take calls=4 bytes=15988 us=115
+7 eager.take calls=1988 bytes=7937808 us=34604
+7 stream.take calls=4 bytes=15988 us=253
+7 eager.bounded calls=4 bytes=15988 us=85
+eager.take median_us=34604
+stream.take median_us=113
+eager.bounded median_us=87

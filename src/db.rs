@@ -1,16 +1,18 @@
 //! The public engine: [`Db`], wiring the WAL, memtable, SSTable tiers, manifest, and compaction into one
-//! embeddable key/value store. # Write path `put`/`delete` run under a single write mutex.
+//! embeddable key/value store. Writers can share an fsync but publish in sequence order.
 
-use std::collections::HashMap;
-use std::ops::{Bound, RangeBounds};
+mod read;
+
+pub use read::{Scan, ScanStream, Snapshot};
+
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
 use crate::compaction::{self, CompactionError};
-use crate::iter::{EntrySource, LiveIter, MergeIterator};
 use crate::manifest::{table_path, Manifest, ManifestError, TableMeta};
 use crate::memtable::{InternalValue, MemtableSet, Seq, ValueKind};
-use crate::sstable::{SsTableError, SsTableReader, Value};
+use crate::sstable::{SsTableError, SsTableReader};
 use crate::storage::{RealFs, SimFs, Storage, StorageError};
 use crate::wal::{Durability, Wal, WalOptions};
 
@@ -107,8 +109,8 @@ pub type Result<T> = std::result::Result<T, DbError>;
 /// The whole batch is logged as a single WAL frame, so after a crash either every mutation in it is
 /// recovered or none is.
 ///
-/// The guarantee is crash atomicity, not isolation: the engine has no snapshots, so a concurrent
-/// reader can observe a batch while it is being applied to the memtable.
+/// Publication holds a single memtable write guard. A scan or [`Snapshot`] sees the
+/// entire batch or none of it. Two independent [`Db::get`] calls may straddle publication.
 #[derive(Debug, Default, Clone)]
 pub struct WriteBatch {
     ops: Vec<(Vec<u8>, ValueKind)>,
@@ -145,13 +147,28 @@ impl WriteBatch {
 }
 
 #[derive(Debug)]
+struct CompletedWrite {
+    count: Seq,
+    // Failed WAL appends leave a gap in the sequence space and no mutations to publish.
+    ops: Option<Vec<(Vec<u8>, ValueKind)>>,
+}
+
+#[derive(Debug)]
 struct WriteState {
     next_seq: Seq,
+    next_publish: Seq,
+    completed: BTreeMap<Seq, CompletedWrite>,
     in_flight: usize,
     flush_pending: bool,
 }
 
-/// An embeddable lsm-tree key/value store.
+#[derive(Debug)]
+struct CachedReader {
+    meta: Weak<TableMeta>,
+    reader: Arc<SsTableReader>,
+}
+
+/// An embeddable LSM-tree key/value store.
 #[derive(Debug)]
 pub struct Db {
     storage: Arc<dyn Storage>,
@@ -163,7 +180,7 @@ pub struct Db {
     /// The background compaction thread, when [`Options::background_compaction`] is set.
     compactor: Option<Compactor>,
     /// Immutable-per-id SSTable reader cache (a file id is never reused).
-    readers: RwLock<HashMap<u64, Arc<SsTableReader>>>,
+    readers: RwLock<HashMap<u64, CachedReader>>,
     write: Mutex<WriteState>,
     /// Signaled whenever a write decrements `in_flight`; a flush waiting for the
     /// write path to quiesce (`in_flight == 0`) re-checks on each wake.
@@ -230,6 +247,8 @@ impl Db {
             readers: RwLock::new(HashMap::new()),
             write: Mutex::new(WriteState {
                 next_seq,
+                next_publish: next_seq,
+                completed: BTreeMap::new(),
                 in_flight: 0,
                 flush_pending: false,
             }),
@@ -239,24 +258,23 @@ impl Db {
 
     /// Insert or overwrite `key` with `value`.
     pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.write(&[(key.to_vec(), ValueKind::Value(value.to_vec()))])
+        self.write(vec![(key.to_vec(), ValueKind::Value(value.to_vec()))])
     }
 
     /// Delete `key` (writing a tombstone).
     pub fn delete(&self, key: &[u8]) -> Result<()> {
-        self.write(&[(key.to_vec(), ValueKind::Tombstone)])
+        self.write(vec![(key.to_vec(), ValueKind::Tombstone)])
     }
 
-    /// Apply every mutation in `batch` atomically with respect to crashes: after recovery, either
-    /// all of them are present or none is.
+    /// Apply every mutation in `batch` as a unit, both during normal reads and on recovery.
     pub fn write_batch(&self, batch: &WriteBatch) -> Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
-        self.write(&batch.ops)
+        self.write(batch.ops.clone())
     }
 
-    fn write(&self, ops: &[(Vec<u8>, ValueKind)]) -> Result<()> {
+    fn write(&self, ops: Vec<(Vec<u8>, ValueKind)>) -> Result<()> {
         debug_assert!(!ops.is_empty());
         if let Some(c) = &self.compactor {
             c.check()?;
@@ -276,91 +294,52 @@ impl Db {
             seq
         };
 
-        let record = match ops {
+        let record = match ops.as_slice() {
             [(key, kind)] => encode_record(first_seq, key, kind),
-            _ => encode_batch(first_seq, ops),
+            _ => encode_batch(first_seq, &ops),
         };
-        if let Err(e) = self.wal.append(&record) {
-            let mut ws = self.write.lock().expect("db write lock poisoned");
-            ws.in_flight -= 1;
-            self.quiesced.notify_all();
-            return Err(e.into());
-        }
+        let outcome = self.wal.append(&record);
+        let completed = CompletedWrite {
+            count,
+            ops: outcome.is_ok().then_some(ops),
+        };
+        self.publish(first_seq, completed)?;
+        Ok(outcome?)
+    }
 
-        for (i, (key, kind)) in ops.iter().enumerate() {
-            self.memtables.insert_if_newer(
-                key.clone(),
-                InternalValue {
-                    seq: first_seq + i as u64,
-                    kind: kind.clone(),
-                },
-            );
-        }
+    // The WAL can acknowledge N+1 before N. Publishing batches independently would
+    // expose a later write to a shared key before the earlier batch's other keys.
+    // The writer closing the gap drains the contiguous suffix in a single wake-up.
+    fn publish(&self, first_seq: Seq, completed: CompletedWrite) -> Result<()> {
         let mut ws = self.write.lock().expect("db write lock poisoned");
-        ws.in_flight -= 1;
+        if first_seq != ws.next_publish {
+            ws.completed.insert(first_seq, completed);
+            while first_seq >= ws.next_publish {
+                ws = self
+                    .quiesced
+                    .wait(ws)
+                    .expect("db write lock poisoned during publication");
+            }
+            return Ok(());
+        }
+        let mut current = completed;
+        loop {
+            if let Some(ops) = current.ops {
+                self.memtables.apply(ws.next_publish, ops);
+            }
+            ws.in_flight -= 1;
+            ws.next_publish += current.count;
+            let next = ws.next_publish;
+            match ws.completed.remove(&next) {
+                Some(write) => current = write,
+                None => break,
+            }
+        }
         self.quiesced.notify_all();
-        if self.memtables.is_full() {
+        if self.memtables.is_full() && !ws.flush_pending {
             self.flush_locked(ws)?;
         }
         Ok(())
-    }
-
-    /// Look up `key`, returning its current value, or `None` if it is absent or
-    /// deleted.
-    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        if let Some(v) = self.memtables.get(key) {
-            return Ok(match v.kind {
-                ValueKind::Value(bytes) => Some(bytes),
-                ValueKind::Tombstone => None,
-            });
-        }
-
-        let version = self.manifest.current();
-        for meta in version.tables_newest_first() {
-            if !meta.key_in_range(key) {
-                continue;
-            }
-            let reader = self.reader_for(&meta)?;
-            if let Some(entry) = reader.get(key)? {
-                return Ok(match entry.value {
-                    Value::Put(bytes) => Some(bytes),
-                    Value::Delete => None,
-                });
-            }
-        }
-        Ok(None)
-    }
-
-    /// A forward scan over `range`, yielding live `(key, value)` pairs in ascending key order (deletes and
-    /// shadowed versions removed).
-    pub fn scan<R>(&self, range: R) -> Result<Scan>
-    where
-        R: RangeBounds<Vec<u8>> + Clone,
-    {
-        let mut sources: Vec<EntrySource> = self.memtables.scan_iters(range.clone());
-
-        let version = self.manifest.current();
-        for meta in version.all_tables() {
-            if !table_overlaps(meta, &range) {
-                continue;
-            }
-            let reader = self.reader_for(meta)?;
-            let mut entries: Vec<(Vec<u8>, InternalValue)> = Vec::new();
-            for entry in reader.iter_from(range.start_bound().map(|k| k.as_slice())) {
-                let e = entry?;
-                if past_end(&range, &e.key) {
-                    break;
-                }
-                if range_contains(&range, &e.key) {
-                    entries.push((e.key, internal_of(e.seq, e.value)));
-                }
-            }
-            sources.push(Box::new(entries.into_iter()));
-        }
-
-        Ok(Scan {
-            inner: MergeIterator::new(sources).live(),
-        })
     }
 
     /// Force the active memtable to freeze and flush to a tier-0 SSTable, then cascade compaction.
@@ -394,14 +373,15 @@ impl Db {
 
         for frozen in self.memtables.frozen() {
             let id = self.manifest.alloc_table_id();
-            let mut entries = frozen.snapshot();
-            let n = entries.len();
+            let entries = frozen
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()));
             let table = compaction::write_table(
                 Arc::clone(&self.storage),
                 &table_path(&self.dir, id),
                 id,
-                n,
-                std::mem::take(&mut entries),
+                frozen.len(),
+                entries,
             );
             match table {
                 Ok(Some(meta)) => {
@@ -443,89 +423,6 @@ impl Db {
     pub fn debug_version(&self) -> Arc<crate::manifest::Version> {
         self.manifest.current()
     }
-
-    fn reader_for(&self, meta: &TableMeta) -> Result<Arc<SsTableReader>> {
-        if let Some(r) = self
-            .readers
-            .read()
-            .expect("readers lock poisoned")
-            .get(&meta.id)
-        {
-            return Ok(Arc::clone(r));
-        }
-        let reader = Arc::new(SsTableReader::open(
-            Arc::clone(&self.storage),
-            &table_path(&self.dir, meta.id),
-        )?);
-        self.readers
-            .write()
-            .expect("readers lock poisoned")
-            .insert(meta.id, Arc::clone(&reader));
-        Ok(reader)
-    }
-}
-
-/// A forward range scan: live `(key, value)` pairs in ascending key order.
-pub struct Scan {
-    inner: LiveIter,
-}
-
-impl std::fmt::Debug for Scan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Scan").finish()
-    }
-}
-
-impl Iterator for Scan {
-    type Item = (Vec<u8>, Vec<u8>);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next()
-    }
-}
-
-fn internal_of(seq: Seq, value: Value) -> InternalValue {
-    match value {
-        Value::Put(v) => InternalValue {
-            seq,
-            kind: ValueKind::Value(v),
-        },
-        Value::Delete => InternalValue {
-            seq,
-            kind: ValueKind::Tombstone,
-        },
-    }
-}
-
-fn past_end<R: RangeBounds<Vec<u8>>>(range: &R, key: &[u8]) -> bool {
-    match range.end_bound() {
-        Bound::Unbounded => false,
-        Bound::Included(e) => key > e.as_slice(),
-        Bound::Excluded(e) => key >= e.as_slice(),
-    }
-}
-
-fn table_overlaps<R: RangeBounds<Vec<u8>>>(meta: &TableMeta, range: &R) -> bool {
-    let starts_after_table = match range.start_bound() {
-        Bound::Unbounded => false,
-        Bound::Included(s) => s.as_slice() > meta.last_key.as_slice(),
-        Bound::Excluded(s) => s.as_slice() >= meta.last_key.as_slice(),
-    };
-    !starts_after_table && !past_end(range, &meta.first_key)
-}
-
-fn range_contains<R: RangeBounds<Vec<u8>>>(range: &R, key: &[u8]) -> bool {
-    let after_start = match range.start_bound() {
-        Bound::Unbounded => true,
-        Bound::Included(s) => key >= s.as_slice(),
-        Bound::Excluded(s) => key > s.as_slice(),
-    };
-    let before_end = match range.end_bound() {
-        Bound::Unbounded => true,
-        Bound::Included(e) => key <= e.as_slice(),
-        Bound::Excluded(e) => key < e.as_slice(),
-    };
-    after_start && before_end
 }
 
 #[derive(Debug, Default)]
@@ -882,5 +779,55 @@ mod tests {
         nested.extend_from_slice(&1u32.to_le_bytes());
         nested.push(REC_TAG_BATCH);
         assert!(decode_record(&nested).is_err());
+    }
+
+    #[test]
+    fn reversed_wal_completions_wait_for_the_missing_batch() {
+        use std::time::{Duration, Instant};
+
+        for earlier_failed in [false, true] {
+            let db = Arc::new(Db::open_sim("/db", 8, Options::default()).unwrap());
+            // Hold the slot of an earlier two-key batch while a later writer
+            // completes its WAL append and attempts to publish a shared key.
+            {
+                let mut ws = db.write.lock().unwrap();
+                ws.next_seq += 2;
+                ws.in_flight += 1;
+            }
+            let writer = Arc::clone(&db);
+            let later = std::thread::spawn(move || writer.put(b"both", b"later").unwrap());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while db.write.lock().unwrap().completed.is_empty() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the later writer never reached publication"
+                );
+                std::thread::yield_now();
+            }
+            let before = db.snapshot();
+            assert_eq!(before.get(b"both").unwrap(), None);
+            db.publish(
+                1,
+                CompletedWrite {
+                    count: 2,
+                    ops: (!earlier_failed).then(|| {
+                        vec![
+                            (b"only".to_vec(), ValueKind::Value(b"early".to_vec())),
+                            (b"both".to_vec(), ValueKind::Value(b"early".to_vec())),
+                        ]
+                    }),
+                },
+            )
+            .unwrap();
+            later.join().unwrap();
+
+            assert_eq!(db.get(b"both").unwrap(), Some(b"later".to_vec()));
+            assert_eq!(
+                db.get(b"only").unwrap(),
+                (!earlier_failed).then(|| b"early".to_vec())
+            );
+            assert_eq!(before.get(b"only").unwrap(), None);
+            db.flush().unwrap();
+        }
     }
 }
