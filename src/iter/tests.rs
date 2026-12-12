@@ -150,3 +150,26 @@ fn matches_model_on_handmade_mixed_workload() {
         assert_eq!(got, expected, "merge disagreed with model at n={n}");
     }
 }
+
+#[test]
+fn failed_refill_stops_the_merge_even_if_other_sources_have_rows() {
+    let corrupt = vec![
+        Ok((k("a"), InternalValue::value(3, "new"))),
+        Err("bad block"),
+    ];
+    let older = vec![
+        Ok((k("a"), InternalValue::value(1, "old"))),
+        Ok((k("b"), InternalValue::value(2, "possibly shadowed"))),
+    ];
+    let mut merged = TryMerge::new(vec![
+        Box::new(corrupt.into_iter()),
+        Box::new(older.into_iter()),
+    ]);
+    assert_eq!(
+        merged.next(),
+        Some(Ok((k("a"), InternalValue::value(3, "new"))))
+    );
+    assert_eq!(merged.next(), Some(Err("bad block")));
+    assert_eq!(merged.next(), None);
+    assert_eq!(merged.next(), None);
+}

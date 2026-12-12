@@ -1,5 +1,6 @@
 //! [`SsTableReader`]
 
+use std::ops::{Bound, RangeBounds};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -143,11 +144,39 @@ impl SsTableReader {
     fn iter_from_block(&self, block_idx: usize) -> SsTableIter<'_> {
         SsTableIter {
             reader: self,
-            block_idx,
-            block: Vec::new(),
-            within: 0,
-            loaded: false,
+            blocks: Blocks::new(block_idx, self.index.len()),
         }
+    }
+
+    /// Own the reader for the duration of a merge. Seek both boundaries using block first
+    /// keys, then filter within the boundary blocks. In particular, an excluded upper bound
+    /// at a block boundary requires no read of the following block.
+    pub(crate) fn entries(
+        self: Arc<Self>,
+        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> impl Iterator<Item = Result<crate::memtable::Entry>> + Send {
+        let first = match &bounds.0 {
+            Bound::Included(k) | Bound::Excluded(k) => self.find_block(k).unwrap_or(0),
+            Bound::Unbounded => 0,
+        };
+        let end = match &bounds.1 {
+            Bound::Included(k) => self.index.partition_point(|h| h.first_key <= *k),
+            Bound::Excluded(k) => self.index.partition_point(|h| h.first_key < *k),
+            Bound::Unbounded => self.index.len(),
+        };
+        let mut blocks = Blocks::new(first, end);
+        std::iter::from_fn(move || blocks.next(&self)).filter_map(move |item| {
+            let entry = match item {
+                Ok(entry) if bounds.contains(&entry.key) => entry,
+                Ok(_) => return None,
+                Err(err) => return Some(Err(err)),
+            };
+            let value = match entry.value {
+                Value::Put(bytes) => crate::memtable::InternalValue::value(entry.seq, bytes),
+                Value::Delete => crate::memtable::InternalValue::tombstone(entry.seq),
+            };
+            Some(Ok((entry.key, value)))
+        })
     }
 }
 
@@ -155,36 +184,40 @@ impl SsTableReader {
 #[derive(Debug)]
 pub struct SsTableIter<'a> {
     reader: &'a SsTableReader,
-    block_idx: usize,
-    block: Vec<Entry>,
-    within: usize,
-    loaded: bool,
+    blocks: Blocks,
 }
 
 impl Iterator for SsTableIter<'_> {
     type Item = Result<Entry>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        self.blocks.next(self.reader)
+    }
+}
+
+#[derive(Debug)]
+struct Blocks {
+    remaining: std::ops::Range<usize>,
+    entries: std::vec::IntoIter<Entry>,
+}
+
+impl Blocks {
+    fn new(first: usize, end: usize) -> Self {
+        Self {
+            remaining: first..end,
+            entries: Vec::new().into_iter(),
+        }
+    }
+
+    fn next(&mut self, reader: &SsTableReader) -> Option<Result<Entry>> {
         loop {
-            if self.loaded && self.within < self.block.len() {
-                let e = self.block[self.within].clone();
-                self.within += 1;
-                return Some(Ok(e));
+            if let Some(entry) = self.entries.next() {
+                return Some(Ok(entry));
             }
-            if self.block_idx >= self.reader.index.len() {
-                return None;
-            }
-            match self.reader.load_block(self.block_idx) {
-                Ok(entries) => {
-                    self.block = entries;
-                    self.within = 0;
-                    self.loaded = true;
-                    self.block_idx += 1;
-                }
+            match reader.load_block(self.remaining.next()?) {
+                Ok(entries) => self.entries = entries.into_iter(),
                 Err(e) => {
-                    self.block_idx = self.reader.index.len();
-                    self.loaded = false;
-                    self.block.clear();
+                    self.remaining = 0..0;
                     return Some(Err(e));
                 }
             }

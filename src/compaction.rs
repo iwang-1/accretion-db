@@ -1,15 +1,14 @@
-//! Size-tiered compaction (synchronous in this stage; a background thread is a later stage). # The
-//! strategy, and why Tables are grouped into *tiers* of geometrically increasing size.
+//! Size-tiered compaction. A pass streams the youngest full tier into a new table, then
+//! installs it against the current manifest, including any concurrent tier-0 flushes.
 
+use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::iter::{EntrySource, MergeIterator};
+use crate::iter::{TryEntrySource, TryMerge};
 use crate::manifest::{table_path, Manifest, ManifestError, TableMeta, Version};
 use crate::memtable::{InternalValue, ValueKind};
-use crate::sstable::{
-    SsTableBuilder, SsTableError, SsTableReader, Value, ValueRef, DEFAULT_BITS_PER_KEY,
-};
+use crate::sstable::{SsTableBuilder, SsTableError, SsTableReader, ValueRef, DEFAULT_BITS_PER_KEY};
 use crate::storage::{Storage, StorageError};
 
 /// Errors produced during a flush or compaction.
@@ -54,33 +53,11 @@ impl From<ManifestError> for CompactionError {
 /// Result alias for compaction operations.
 pub type Result<T> = std::result::Result<T, CompactionError>;
 
-fn internal_of(seq: u64, value: Value) -> InternalValue {
-    match value {
-        Value::Put(v) => InternalValue {
-            seq,
-            kind: ValueKind::Value(v),
-        },
-        Value::Delete => InternalValue {
-            seq,
-            kind: ValueKind::Tombstone,
-        },
-    }
-}
-
 fn value_ref(v: &InternalValue) -> ValueRef<'_> {
     match &v.kind {
         ValueKind::Value(bytes) => ValueRef::Put(bytes),
         ValueKind::Tombstone => ValueRef::Delete,
     }
-}
-
-fn read_all_entries(reader: &SsTableReader) -> Result<Vec<(Vec<u8>, InternalValue)>> {
-    let mut out = Vec::with_capacity(reader.num_entries() as usize);
-    for entry in reader.iter() {
-        let e = entry?;
-        out.push((e.key, internal_of(e.seq, e.value)));
-    }
-    Ok(out)
 }
 
 /// Write a sorted, de-duplicated stream of `(key, value)` entries to a brand-new SSTable at `path`,
@@ -95,6 +72,22 @@ pub fn write_table<I>(
 where
     I: IntoIterator<Item = (Vec<u8>, InternalValue)>,
 {
+    write_stream(
+        storage,
+        path,
+        id,
+        expected_keys,
+        entries.into_iter().map(Ok),
+    )
+}
+
+fn write_stream(
+    storage: Arc<dyn Storage>,
+    path: &Path,
+    id: u64,
+    expected_keys: usize,
+    entries: impl Iterator<Item = crate::sstable::Result<crate::memtable::Entry>>,
+) -> Result<Option<TableMeta>> {
     let mut builder = SsTableBuilder::new(
         Arc::clone(&storage),
         path,
@@ -105,7 +98,8 @@ where
     let mut last_key: Vec<u8> = Vec::new();
     let mut num_entries: u64 = 0;
 
-    for (key, value) in entries {
+    for entry in entries {
+        let (key, value) = entry?;
         builder.add(&key, value.seq, value_ref(&value))?;
         if first_key.is_none() {
             first_key = Some(key.clone());
@@ -156,23 +150,24 @@ fn compact_tier(
     let inputs = &version.tiers[t];
 
     let mut expected_keys = 0usize;
-    let mut sources: Vec<EntrySource> = Vec::with_capacity(inputs.len());
+    let mut sources: Vec<TryEntrySource<'_, SsTableError>> = Vec::with_capacity(inputs.len());
     for meta in inputs {
         let reader =
             SsTableReader::open(Arc::clone(storage), &table_path(manifest.dir(), meta.id))?;
         expected_keys += reader.num_entries() as usize;
-        let entries = read_all_entries(&reader)?;
-        sources.push(Box::new(entries.into_iter()));
+        sources.push(Box::new(
+            Arc::new(reader).entries((Bound::Unbounded, Bound::Unbounded)),
+        ));
     }
 
     let drop_tombstones = output_is_bottom(version, t);
     let out_id = manifest.alloc_table_id();
     let out_path = table_path(manifest.dir(), out_id);
 
-    let merged =
-        MergeIterator::new(sources).filter(|(_, v)| !(drop_tombstones && v.is_tombstone()));
+    let merged = TryMerge::new(sources)
+        .filter(|entry| !matches!(entry, Ok((_, v)) if drop_tombstones && v.is_tombstone()));
 
-    let output = match write_table(
+    let output = match write_stream(
         Arc::clone(storage),
         &out_path,
         out_id,
@@ -199,6 +194,7 @@ fn compact_tier(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sstable::Value;
     use crate::storage::SimFs;
     use std::path::PathBuf;
 
@@ -353,5 +349,40 @@ mod tests {
         flush_table(&storage, &manifest, vec![(b"a".to_vec(), iv(1, "x"))]);
         assert!(!maybe_compact(&storage, &manifest, 4).unwrap());
         assert_eq!(manifest.current().tier_len(0), 1);
+    }
+    #[test]
+    fn late_block_failure_cannot_install_partial_output() {
+        let storage: Arc<dyn Storage> = Arc::new(SimFs::with_seed(12));
+        let manifest = Manifest::open(Arc::clone(&storage), &dir()).unwrap();
+        let value = vec![19u8; 8192]; // each value occupies its own block
+        flush_table(
+            &storage,
+            &manifest,
+            (0..4u8)
+                .map(|k| (vec![k], InternalValue::value(1, value.clone())))
+                .collect(),
+        );
+        flush_table(&storage, &manifest, vec![(vec![0], tomb(2))]);
+
+        let before = manifest.current();
+        let path = table_path(&dir(), before.tiers[0][0].id);
+        let offset = 3 * 8192 + 256; // in the final block, after output has started
+        storage.write_at(&path, offset, &[20]).unwrap();
+        assert!(matches!(
+            maybe_compact(&storage, &manifest, 2),
+            Err(CompactionError::SsTable(SsTableError::Corrupt(_)))
+        ));
+        assert_eq!(manifest.current(), before);
+
+        drop(before);
+        storage.write_at(&path, offset, &[19]).unwrap();
+        assert!(maybe_compact(&storage, &manifest, 2).unwrap());
+        let after = manifest.current();
+        let output = open_reader(&storage, &manifest, after.tiers[1][0].id);
+        assert_eq!(output.num_entries(), 3);
+        assert!(output.get(&[0]).unwrap().is_none());
+        assert_eq!(output.get(&[3]).unwrap().unwrap().value, Value::Put(value));
+        // The failed output's id was released, so the next install reclaimed its file.
+        assert!(storage.open(&table_path(&dir(), 3)).is_err());
     }
 }
