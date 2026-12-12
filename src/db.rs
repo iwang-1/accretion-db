@@ -28,7 +28,7 @@ pub struct Options {
     pub durability: Durability,
     /// Byte threshold at which the active memtable freezes and flushes.
     pub memtable_size: usize,
-    /// Number of tables a tier accumulates before it is compacted down.
+    /// Number of tables a tier accumulates before it is compacted down. Must be at least two.
     pub tier_fanout: usize,
     /// Run size-tiered compaction on a background thread instead of inside the write that triggered
     /// it. Off by default: inline compaction is deterministic, which the exhaustive crash sweep
@@ -211,6 +211,7 @@ impl Db {
 
     /// Open a database on a caller-supplied [`Storage`] backend.
     pub fn open_on(storage: Arc<dyn Storage>, dir: &Path, options: Options) -> Result<Db> {
+        compaction::validate_fanout(options.tier_fanout)?;
         let manifest = Manifest::open(Arc::clone(&storage), dir)?;
         let version = manifest.current();
         let mut next_seq = version.next_seq;
@@ -410,7 +411,7 @@ impl Db {
             }
             Some(c) => {
                 c.request();
-                let limit = self.options.tier_fanout * L0_STOP_FACTOR;
+                let limit = self.options.tier_fanout.saturating_mul(L0_STOP_FACTOR);
                 if self.manifest.current().tier_len(0) >= limit {
                     c.wait_until(|| self.manifest.current().tier_len(0) < limit)?;
                 }

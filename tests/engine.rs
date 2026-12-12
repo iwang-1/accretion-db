@@ -426,3 +426,28 @@ fn background_compaction_with_concurrent_writers_matches_model() {
         assert_eq!(scanned, expected, "{mode:?} after reopen");
     }
 }
+
+#[test]
+fn invalid_fanout_cannot_start_a_nonterminating_compaction() {
+    for background_compaction in [false, true] {
+        for tier_fanout in [0, 1] {
+            let fs = Arc::new(SimFs::with_seed(7));
+            let error = Db::open_on(
+                fs.clone(),
+                &dir(),
+                Options {
+                    tier_fanout,
+                    background_compaction,
+                    ..Options::default()
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("tier_fanout"));
+            assert_eq!(
+                fs.op_count(),
+                0,
+                "invalid options must not create a manifest"
+            );
+        }
+    }
+}

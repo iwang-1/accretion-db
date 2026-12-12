@@ -14,6 +14,8 @@ use crate::storage::{Storage, StorageError};
 /// Errors produced during a flush or compaction.
 #[derive(Debug)]
 pub enum CompactionError {
+    /// A tier needs at least two inputs to make progress during a merge.
+    InvalidFanout(usize),
     /// An error from the underlying storage backend.
     Storage(StorageError),
     /// An error building or reading an SSTable.
@@ -25,6 +27,9 @@ pub enum CompactionError {
 impl std::fmt::Display for CompactionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CompactionError::InvalidFanout(value) => {
+                write!(f, "tier_fanout must be at least 2, got {value}")
+            }
             CompactionError::Storage(e) => write!(f, "storage error: {e}"),
             CompactionError::SsTable(e) => write!(f, "sstable error: {e}"),
             CompactionError::Manifest(e) => write!(f, "manifest error: {e}"),
@@ -126,6 +131,13 @@ fn output_is_bottom(version: &Version, t: usize) -> bool {
     (t + 1..version.num_tiers()).all(|i| version.tier_len(i) == 0)
 }
 
+pub(crate) fn validate_fanout(fanout: usize) -> Result<()> {
+    if fanout < 2 {
+        return Err(CompactionError::InvalidFanout(fanout));
+    }
+    Ok(())
+}
+
 /// Run one compaction pass over the current version: for the youngest tier that has reached `tier_fanout`
 /// tables, merge it down.
 pub fn maybe_compact(
@@ -133,6 +145,7 @@ pub fn maybe_compact(
     manifest: &Manifest,
     tier_fanout: usize,
 ) -> Result<bool> {
+    validate_fanout(tier_fanout)?;
     let version = manifest.current();
     let Some(t) = (0..version.num_tiers()).find(|&t| version.tier_len(t) >= tier_fanout) else {
         return Ok(false);
