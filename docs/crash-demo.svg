@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="619" height="330" viewBox="0 0 619 330">
+<rect width="619" height="330" rx="8" fill="#0d1117"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" fill="#e6edf3">
+<text x="20" y="32" xml:space="preserve" textLength="353" fill="#8b949e">$ cargo run --release --example crash_demo</text>
+<text x="20" y="52" xml:space="preserve" textLength="487">20 transfers of 10 from alice to bob, one WriteBatch each.</text>
+<text x="20" y="72" xml:space="preserve" textLength="580">The clean run makes 222 storage writes. Cut the power after each one.</text>
+<text x="20" y="92" xml:space="preserve"></text>
+<text x="20" y="112" xml:space="preserve" textLength="521" fill="#8b949e">seed cut  damage to unsynced data  acked  recovered  alice+bob</text>
+<text x="20" y="132" xml:space="preserve" textLength="504">   0  17  nothing unsynced            1          1  990+1010</text>
+<text x="20" y="152" xml:space="preserve" textLength="504">   0  18  wal: 1 bit flipped          1          1  990+1010</text>
+<text x="20" y="172" xml:space="preserve" textLength="504">   0  21  nothing unsynced            2          3  970+1030</text>
+<text x="20" y="192" xml:space="preserve" textLength="504">   2  18  wal: lost all 77 B          1          1  990+1010</text>
+<text x="20" y="212" xml:space="preserve" textLength="504">   3  18  wal: kept 76/77 B           1          1  990+1010</text>
+<text x="20" y="232" xml:space="preserve"></text>
+<text x="20" y="252" xml:space="preserve" textLength="361">1776 power cuts (222 cut points x 8 seeds):</text>
+<text x="20" y="272" xml:space="preserve" textLength="277" fill="#3fb950">  0 lost an acknowledged transfer</text>
+<text x="20" y="292" xml:space="preserve" textLength="244" fill="#3fb950">  0 left the books unbalanced</text>
+<text x="20" y="312" xml:space="preserve" textLength="470">  1456 kept the one transfer in flight, which is allowed</text>
+</g>
+</svg>

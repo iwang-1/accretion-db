@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S6 benchmark matrix driver. Runs each cell N times against a fresh data dir on the measured disk, teeing
+# Benchmark matrix driver. Runs each cell N times against a fresh data dir on the measured disk, teeing
 # raw output to benchmarks/raw/.
 set -u
 cd "$(dirname "$0")/.."

@@ -166,11 +166,6 @@ fn run(args: &[String]) -> BenchResult<()> {
         cfg.seed,
         dir.display()
     );
-    println!(
-        "# NOTE: absolute numbers here are NOT resume figures — the committed \
-         benchmark matrix (S6) runs on the disclosed build host."
-    );
-
     let reports = match cfg.engine {
         Engine::Accretion => {
             let engine = Arc::new(AccretionBench::open(

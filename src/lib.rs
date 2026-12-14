@@ -8,6 +8,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+// Compile and run the README's Rust example with the other doc tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub mod compaction;
 pub mod db;
 pub mod iter;

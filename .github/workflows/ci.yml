@@ -118,6 +118,12 @@ jobs:
       - name: Verify first-page reads against the bounded range
         run: cargo run --locked --release --example scan_pages
 
+      # The README picture is this example's output; fail if either one drifts.
+      - name: Power-cut demo matches the committed picture
+        run: |
+          set -o pipefail
+          cargo run -q --locked --release --example crash_demo | python3 scripts/render_demo.py | diff - docs/crash-demo.svg
+
       # Build and run the closed-loop throughput driver on a tiny workload to prove the bin and its engine
       # path stay wired up.
       - name: Throughput driver smoke (accretion-bench)

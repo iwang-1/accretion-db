@@ -5,32 +5,86 @@
 [![unsafe: forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](src/lib.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A Rust key-value store you can embed in a process and test through simulated
-power loss. Accretion writes each batch to a checksummed log, makes it visible
-in one step, and keeps old read views valid while it merges files in the background.
-The engine uses safe Rust throughout.
+accretion-db is an embeddable LSM-tree key-value store in Rust, with no `unsafe`
+code. The engine does all its disk I/O through one interface, so the same code
+runs on a real filesystem and on a simulator that cuts the power at any chosen
+write.
 
-| Question | What the tests and measurements show |
-|---|---|
-| Can a crash lose an acknowledged write? | None lost in [2,640 deterministic crash executions](tests/crash.rs) across two durable modes. A separate 1,456 executions check whole-batch recovery. |
-| Can a reader catch half a transfer? | [Concurrent readers](tests/snapshots.rs) check 48-key batches while four writers update them and a compactor replaces their files. |
-| How much work does the first page need? | For the first ten of 65,536 rows across four overlapping tables, a [streaming scan](benchmarks/RESULTS.md#first-page-reads) requested **4 data blocks**. Collecting the full range first requested 1,988. |
+## Cut the power and audit the books
 
-[Design](DESIGN_NOTES.md) · [Disk format](FORMAT.md) ·
-[Benchmark data](benchmarks/RESULTS.md) · [Crash investigations](BUGS_FOUND.md)
+```sh
+cargo run --locked --release --example crash_demo
+```
+
+The [demo](examples/crash_demo.rs) moves money between two accounts, one atomic
+batch at a time. It cuts the power after every storage write, reopens the
+database and checks the balances and receipts.
+
+![Output of the crash demo: sample power cuts with torn or corrupted log tails, then 1776 cuts with no acknowledged transfer lost and no unbalanced books](docs/crash-demo.svg)
+
+In the row where 2 transfers were acknowledged and 3 came back, the third was
+already on disk when the power failed, before the call could return. That is
+allowed; losing an acknowledged write or keeping half a batch is not.
+
+The run is deterministic. CI
+[fails if its output and this picture differ](.github/workflows/ci.yml).
+
+## Results at a glance
+
+- **Crash sweep:** **2,640** simulated power losses across two durable modes,
+  with zero acknowledged writes lost. Another **1,456** check that each batch
+  survives whole or not at all. [Tests](tests/crash.rs)
+- **Group commit:** with 64 writers, durable throughput went from **276 to
+  8,082 writes/s (about 29x)**, while p50 latency rose from 3.7 ms to 7.5 ms.
+  This run never flushed or compacted. [Method and raw data](benchmarks/RESULTS.md)
+- **Streaming reads:** the first ten of 65,536 rows cost **4 data blocks**.
+  Collecting the whole range first cost 1,988. [Experiment](#first-page-reads)
+- **Background compaction:** with one writer, the worst write fell from
+  **760 ms to 208 ms**. With eight writers it did not improve.
+  [Details](benchmarks/RESULTS.md#3d-background-compaction-b5)
+- **Against sled:** sled was faster in all three matched comparisons, by 2.6x to
+  6x. [Comparison](benchmarks/RESULTS.md#6-sled-baseline---matched-durability-wins-and-losses)
+- **Bugs:** [BUGS_FOUND.md](BUGS_FOUND.md) records each one the project caught,
+  including a deleted key that came back and a file removed while still being
+  written.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    W["Write batch"] --> L["CRC-framed WAL"]
+    L --> A["Active memtable"]
+    A -->|freeze| F["Frozen memtables"]
+    F -->|flush| T["Immutable SSTables"]
+    T -->|merge| C["Compaction"]
+    C -->|install| V["Manifest version"]
+    T --> V
+    S["Snapshot"] -.-> A
+    S -.-> F
+    S -.-> V
+```
+
+1. **Commit.** A batch goes to the write-ahead log, then becomes visible all at
+   once. With `GroupCommit`, concurrent writers share one sync.
+2. **Flush.** At 4 MiB by default, the in-memory map freezes and is written to a
+   sorted table. The log is reset only after the new manifest is durable.
+3. **Compact.** A full tier is merged into the next one, holding one decoded
+   block per input. A bad checksum abandons the whole merge.
+4. **Read.** Lookups check memory first. Key ranges and Bloom filters then skip
+   tables, and a sparse index finds the block.
+
+Writers publish in sequence order, so a reader never sees a later batch without
+an earlier one. [DESIGN_NOTES.md](DESIGN_NOTES.md) explains the ordering, and
+[FORMAT.md](FORMAT.md) gives the bytes on disk.
 
 ## Quickstart
 
-Clone the repo and run the workload with a stable Rust toolchain. The example
-creates a temporary database and checks that all three ways to fetch page one
-return identical rows.
+Requirements: a stable Rust toolchain.
 
 ```sh
 git clone https://github.com/iwang-1/accretion-db.git
 cd accretion-db
-cargo run --locked --release --example scan_pages
-cargo test --locked --release --test snapshots
-cargo test --locked --release --test crash -- --nocapture
+cargo test --locked --release
 ```
 
 ### Use the library
@@ -65,37 +119,6 @@ The [runnable API example](src/db/read.rs) also runs in `cargo test --doc`.
 A batch groups predetermined mutations. Calculating balances from a previous
 read would require separate synchronization to avoid lost updates.
 
-## Architecture
-
-```mermaid
-flowchart LR
-    W["Write batch"] --> L["CRC-framed WAL"]
-    L --> A["Active memtable"]
-    A -->|freeze| F["Frozen memtables"]
-    F -->|flush| T["Immutable SSTables"]
-    T -->|merge| C["Compaction"]
-    C -->|install| V["Manifest version"]
-    T --> V
-    S["Snapshot"] -.-> A
-    S -.-> F
-    S -.-> V
-```
-
-1. **Commit.** Writers reserve sequence numbers and release the writer lock.
-   With `GroupCommit` they can share a single WAL sync. The writer that closes a
-   gap in the completion order publishes the waiting batches in sequence order.
-   One memtable write lock covers every mutation in a batch.
-2. **Flush.** The active sorted map freezes at 4 MiB by default. A flush writes
-   its entries into a tier-0 SSTable and durably installs the new manifest before
-   resetting the WAL.
-3. **Compact.** When a tier fills, a heap merges its tables into the next tier.
-   The merge keeps one decoded block per input plus a heap head per source.
-   It writes output incrementally and abandons it if any later input fails its
-   checksum. A pass can run inline or on a background thread.
-4. **Read.** Point lookups check the active map and frozen maps first. For each
-   candidate table, a key range and Bloom filter can rule out a miss without
-   reading data. A sparse index locates the block for the remaining lookup.
-
 ## Choose a read API
 
 | API | When to use it | What it retains |
@@ -114,11 +137,18 @@ Each stream yields `Result<(Vec<u8>, Vec<u8>), DbError>`. A corrupt block
 terminates the merge with one error. This prevents an older value in another
 table from resurfacing when a newer record cannot be read.
 
+Streams yield one `Result` per row. A corrupt block ends the stream with an
+error, so an older value can never reappear in place of an unreadable newer one.
+
 ### First-page reads
 
-The [first-page experiment](examples/scan_pages.rs) interleaves 65,536 keys across
-four SSTables. It counts bytes and calls to `Storage::read_at` after warming
-the reader metadata and page cache. All three paths return the same ten rows.
+The [experiment](examples/scan_pages.rs) spreads 65,536 keys across four tables
+and counts reads at the storage interface, after warming the cache. All three
+paths return the same ten rows.
+
+```sh
+cargo run --locked --release --example scan_pages
+```
 
 | Access pattern | Block reads | Bytes requested |
 |---|---:|---:|
@@ -131,36 +161,45 @@ Streaming helps when the caller knows how many rows it wants but cannot
 predict the last key. These are logical reads through the storage trait. The
 [seven raw runs](benchmarks/raw/scan_pages_arm64_macos.txt) also include wall time.
 
-## Crash consistency
+If you know the last key, an ordinary bounded scan is already cheap. Streaming
+helps when you know only how many rows you want. These are logical reads, not
+disk latency. [Raw runs](benchmarks/raw/scan_pages_arm64_macos.txt)
 
-The [simulator](src/storage/sim.rs) maintains volatile and durable file images.
-It can discard unflushed bytes, truncate an append, flip a bit in an unsynced
-region, or revert directory changes. After recovery the verifier compares
-the whole live key space with the acknowledged prefix and the one possible
-in-flight mutation. It checks values, deletes, ordering and absence of phantom keys.
+## Correctness evidence
 
-| Test | Coverage |
+The crash sweep, the snapshot tests and the real process-kill test each run on
+their own:
+
+```sh
+cargo test --locked --release --test crash -- --nocapture
+cargo test --locked --release --test snapshots
+cargo test --locked --release --test process_kill -- --nocapture
+```
+
+| Check | What it covers |
 |---|---|
-| [Deterministic sweep](tests/crash.rs) | 330 storage boundaries × 4 seeds × 2 durable modes. A second sweep also writes and flushes after reopening. |
-| [Batch atomicity](tests/crash.rs) | 14 batches, 182 boundaries × 4 seeds × 2 modes. Every in-flight batch must survive in full or disappear in full. |
-| [Random schedules](tests/crash.rs) | 160 generated schedules, plus three fixed regression sweeps. |
-| [Background compaction](tests/crash.rs) | Crashes during concurrent flush and merge. Thread interleavings vary between runs. |
-| [Reference model](tests/model.rs) | Compare current reads and retained snapshots with a `BTreeMap` under all durability modes and both compaction settings. |
-| [Process death](tests/process_kill.rs) | Kill and reopen a real child process on Unix, including three successive deaths in the same directory. |
+| [Deterministic sweep](tests/crash.rs) | 330 storage boundaries x 4 seeds x 2 durable modes. A second sweep writes and flushes again after reopening. |
+| [Batch atomicity](tests/crash.rs) | 14 batches, 182 boundaries x 4 seeds x 2 modes. |
+| [Random schedules](tests/crash.rs) | 160 generated schedules and three fixed regression sweeps. |
+| [Background compaction](tests/crash.rs) | Crashes during concurrent flush and merge. Thread order varies between runs. |
+| [Snapshots](tests/snapshots.rs) | Readers check 48-key batches while four writers update them and a compactor replaces files. |
+| [Reference model](tests/model.rs) | Reads and retained snapshots match a `BTreeMap` in every durability mode, with both compaction settings. |
+| [Process death](tests/process_kill.rs) | A real child process is killed and reopened on Unix, including three times in one directory. |
 
-The simulator models the storage contract in [DESIGN_NOTES.md](DESIGN_NOTES.md).
-It does not reproduce media decay, cross-file sector reordering, or every
-filesystem's power-loss behavior. The process-kill test leaves the kernel and
-page cache alive. [BUGS_FOUND.md](BUGS_FOUND.md) documents failures the harness
-caught, including a tombstone resurrection and a file reclamation race.
+After each simulated crash the verifier compares every key with the acknowledged
+writes plus the one that may have been in flight. It also checks scan order,
+invented keys, and that `scan` and `get` agree.
+
+To check that the sweep can actually catch a loss, the `fsync` before
+acknowledgement was once removed on purpose. The sweep
+[failed at the first crash point](BUGS_FOUND.md#harness-validation-positive-control).
 
 ## Durability and throughput
 
-![Durable writes per second at 64 writers. Group commit reaches 8,082 versus 276 for a sync per write in the WAL-bound workload.](docs/benchmark.png)
+![Durable writes per second at 64 writers: group commit reaches 8,082, a sync per write reaches 276](docs/benchmark.png)
 
-The original [WAL-bound experiment](benchmarks/RESULTS.md) used 10,000 writes
-with a 64 MiB memtable on a Linux NVMe host. No flush or compaction occurred
-during the fill. The table reports median writes per second over five runs.
+10,000 writes on a Linux NVMe host, median writes per second over five runs.
+The 64 MiB memtable means nothing flushed during the run.
 
 | Mode | Acknowledgement | 1 writer | 8 writers | 64 writers | p50 at 64 |
 |---|---|---:|---:|---:|---:|
@@ -168,31 +207,42 @@ during the fill. The table reports median writes per second over five runs.
 | `GroupCommit` | Sync a group of concurrent commits | 274 | 1,093 | **8,082** | 7.5 ms |
 | `OsBuffered` | Return without a durability barrier | 60,329 | 38,232 | 34,361 | 17 µs |
 
-Group commit amortized the cost of a sync across concurrent requests. At
-64 writers this increased throughput about 29× and raised median latency.
-With a smaller memtable forcing inline compactions, the same host recorded
-623 group-committed writes per second. In the matched single-writer durable
-benchmark, sled sustained 1,070 writes per second and Accretion reached 364.
+With the default 4 MiB memtable and compaction on the writer's thread, group
+commit managed only 623 writes/s. With one writer, sled made 1,070 durable
+writes/s and accretion-db made 364.
 
-These historical results predate the snapshot and streaming changes. The
-[benchmark report](benchmarks/RESULTS.md) includes host details, full-engine
-runs, point reads, background compaction and every comparison with sled.
-The first-page table above comes from a separate macOS run.
+These runs predate the snapshot and streaming changes. CI checks that the
+benchmarks run, not how fast they are. The
+[benchmark report](benchmarks/RESULTS.md) has the hosts, point reads and scans.
 
-## Scope and tradeoffs
+## Design boundaries
 
-- One process owns the database directory. There is no cross-process writer lock.
-- Snapshots are read-only and live for the lifetime of an open database.
-  There is no conflict detection, transactional read-modify-write, or persistent
-  historical query by sequence number.
-- Size-tiered compaction trades extra read and space amplification for fewer
-  rewrites. There is one compactor. Set `Options::background_compaction` to
-  move merges off the writer thread. If tier 0 reaches three times the fanout,
-  writes wait for the compactor to catch up.
-- Data blocks target 4 KiB. A single larger record can occupy a larger block.
-  Bloom filters and sparse indexes grow with table size. File data uses the OS
-  page cache.
+- One process owns the database directory. There is no cross-process lock.
+- Snapshots are read-only and live only while the database is open. There are no
+  transactions with conflict detection.
+- There is one compactor. Writes wait for it if the newest tier reaches three
+  times the fanout.
+- Size-tiered compaction rewrites less and pays with more read and space
+  amplification.
+- Data blocks target 4 KiB. A larger record makes a larger block. Bloom filters
+  and indexes grow with table size.
+- The simulator follows the storage contract in
+  [DESIGN_NOTES.md](DESIGN_NOTES.md). It does not reproduce media decay,
+  cross-file sector reordering or every filesystem. The process-kill test leaves
+  the page cache alive.
 
-## License
+## Repository map
 
-[MIT](LICENSE) · Ivan Wang
+| Path | Responsibility |
+|---|---|
+| `src/db.rs`, `src/db/` | Public API, write ordering and reads |
+| `src/wal/` | Framed log, group commit and recovery |
+| `src/memtable/`, `src/sstable/` | In-memory map, table files, Bloom filters and block index |
+| `src/iter/`, `src/compaction.rs` | Merge iterator and size-tiered compaction |
+| `src/manifest.rs` | Atomic versions and removal of old files |
+| `src/storage/`, `src/testkit/` | Real filesystem, power-loss simulator and crash harness |
+| `src/bin/` | Benchmark driver and the process-kill writer |
+| `tests/`, `benches/`, `examples/` | Test suites, micro-benchmarks and the two experiments |
+| `benchmarks/` | Method and committed raw measurements |
+
+License: [MIT](LICENSE)

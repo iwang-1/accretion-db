@@ -1,8 +1,7 @@
 # Design notes
 
-Rationale behind the non-obvious choices in `accretion-db`. The goal is that
-every decision here can be defended from first principles - this is the document
-to read before whiteboarding the engine.
+Rationale behind the non-obvious choices in `accretion-db`. Read this
+for the reasoning; [FORMAT.md](FORMAT.md) has the bytes.
 
 **Contents:** [the `Storage` seam](#the-storage-seam) ·
 [write path & read path](#write-path-and-read-path) ·
@@ -133,8 +132,7 @@ file-open work plus engine and scheduler overhead account for the rest of the
 observed latency. Group commit batches *N* queued writers into one write+fsync,
 dividing the barrier cost across them: throughput scales toward *N* × the
 per-fsync ceiling while single-write latency rises toward one batch interval.
-This throughput/latency tradeoff is why the headline resume number names the
-*mode* (`GroupCommit`), not just a raw figure.
+That tradeoff is why the throughput figures always name the mode.
 
 **Measured multiplier (build host, `benchmarks/RESULTS.md`).** In the
 WAL-commit-bound regime (a memtable large enough that the fill never crosses a

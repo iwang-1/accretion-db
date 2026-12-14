@@ -31,13 +31,13 @@ bench-sled = ["dep:sled"]
 [profile.release]
 debug = true
 
-# The real-process kill harness child (S3), driven by tests/process_kill.rs: the parent spawns it on RealFs
+# The real-process kill harness child, driven by tests/process_kill.rs: the parent spawns it on RealFs
 # and SIGKILLs it mid-load, then reopens and verifies every acknowledged key survived.
 [[bin]]
 name = "accretion-crashtest"
 path = "src/bin/accretion-crashtest.rs"
 
-# The closed-loop throughput/latency driver (S5): fill-random/fill-seq/ point-read/scan workloads across all
+# The closed-loop throughput/latency driver: fill-random/fill-seq/ point-read/scan workloads across all
 # three durability modes, speaking the KvBench trait so accretion-db and (with --features bench-sled).
 [[bin]]
 name = "accretion-bench"

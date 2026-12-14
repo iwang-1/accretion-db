@@ -3,26 +3,13 @@
 A journal of correctness and harness-fidelity bugs found by tests, benchmarks,
 and independent review while building this engine.
 
-## The organic-bugs-only rule
-
-Entries here are **real bugs found during development and verification** - never
-fabricated, never planted to pad the count. Each entry records the test,
-benchmark, or review that exposed it, the root cause, the fix, and a regression.
-The point of the harness-first discipline is that this file fills *organically*
-as the engine grows up under `SimFs`.
-
-## If the count is genuinely zero at ship
-
-If the engine reaches ship with no organic bug found, this file will not invent
-one. Instead it will document a **harness validation**: deliberately remove one
-`fsync` (e.g. drop the WAL `sync_file` before ack), show the crash sweep catch
-the resulting acknowledged-write loss, then restore it. That entry will be
-labelled clearly as *validation of the harness*, never passed off as a bug the
-engine had.
+Every journal entry is a real bug, never one planted to pad the count. Each
+records what exposed it, the root cause, the fix and a regression test. The
+deliberately broken `fsync` at the end is a check of the harness, not a bug.
 
 ## Journal
 
-### 1. Tombstone GC resurrected deleted keys when the destination tier was non-empty (S2)
+### 1. Tombstone GC resurrected deleted keys when the destination tier was non-empty
 
 **Found by:** `tests/model.rs::engine_matches_btreemap_model` - the BTreeMap
 reference-model property test, on a random op sequence over a 5-letter key
@@ -52,7 +39,7 @@ into tier 1, then fills and compacts tier 0 *again* - with a delete of a key tha
 already lives in tier 1 - for the predicates to diverge. Random op sequences
 found that shape immediately.
 
-### 2. SimFs under-modeled `rename` over an already-durable file → false acknowledged-write loss (S3)
+### 2. SimFs under-modeled `rename` over an already-durable file → false acknowledged-write loss
 
 **Found by:** `tests/crash.rs::exhaustive::{always,group_commit}_zero_acked_loss_at_every_crash_point`
 - the exhaustive crash-point sweep over the full engine, on the very first run.
@@ -92,7 +79,7 @@ made SimFs model the POSIX rename-durability guarantee the manifest and WAL
 depend on, so the sweep now tests the engine against the simulator's documented
 fault model rather than an overly-pessimistic path model.
 
-### 3. Group commit degenerated to per-write fsync - the write lock was held across the append (S5.5)
+### 3. Group commit degenerated to per-write fsync - the write lock was held across the append
 
 **Found by:** the benchmark calibration itself (the throughput harness). At every
 concurrency the `Durability::GroupCommit` fill matched `Durability::Always`
@@ -128,7 +115,7 @@ commit as this entry.
 **Measured effect (build host, 10k-key fill-random, c=64):** GroupCommit rose from
 ~369 ops/s to ~9.0k ops/s while Always stayed at ~367 ops/s - a ~24x group-commit
 speedup where before there was none. (Absolute numbers are build-host calibration
-figures, not the disclosed S6 resume matrix.)
+figures, not the committed benchmark matrix.)
 
 **Why the harness caught it and unit tests had not:** the WAL unit test drives
 `append` directly from many threads, so it observes the batching the WAL is
@@ -137,7 +124,7 @@ real concurrency exposes that the layer above the WAL was serializing writers
 before they could batch - a genuine integration-level bug the closed-loop
 benchmark surfaced.
 
-**Crash-consistency re-verification (post-fix, S5.5c):** because the fix restructured the
+**Crash-consistency re-verification (post-fix):** because the fix restructured the
 write path's locking - exactly what the crash invariant depends on - the full crash
 suite was re-run against the new `claim → log (unlocked) → apply` phasing. All
 green, zero acknowledged-write loss, no regression introduced:
@@ -275,7 +262,7 @@ with it, 20 of 20 pass.
 Bug #2 above was a false-*positive* (the harness reported loss the engine did not
 have). To also confirm the harness is not a false-*negative* - that it genuinely
 *catches* real acknowledged-write loss and is not vacuously green - a positive
-control was run at the close of S3:
+control was run:
 
 * **Sabotage:** in `Wal::commit_sync_now` (the `Durability::Always` path), the
   `w.active.sync(&*self.fs)?` fsync-before-ack was deleted, so an `Always` `put`
