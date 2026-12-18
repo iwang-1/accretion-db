@@ -52,6 +52,11 @@ pub(crate) fn decode(buf: &[u8], offset: usize) -> Result<DecodedFrame, FrameErr
             .expect("4 bytes"),
     );
 
+    // A zero length is never written. Filesystems can extend a file with zeros after a crash, and an
+    // all-zero header would otherwise decode as a valid empty record.
+    if payload_len == 0 {
+        return Err(FrameError::Truncated);
+    }
     let payload_end = header_end
         .checked_add(payload_len)
         .ok_or(FrameError::Truncated)?;
@@ -81,12 +86,8 @@ mod tests {
     }
 
     #[test]
-    fn empty_payload_round_trips() {
-        let frame = encode(b"");
-        assert_eq!(frame.len(), HEADER_SZ);
-        let decoded = decode(&frame, 0).expect("valid empty frame");
-        assert!(decoded.payload.is_empty());
-        assert_eq!(decoded.total_len, HEADER_SZ);
+    fn zeroed_bytes_are_not_a_record() {
+        assert_eq!(decode(&[0; 64], 0), Err(FrameError::Truncated));
     }
 
     #[test]

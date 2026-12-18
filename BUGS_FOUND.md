@@ -257,6 +257,23 @@ halt happen under its state lock, and every later mutation fails until
 verifier. Reverting only that halt made the background sweep fail 6 of 20 runs;
 with it, 20 of 20 pass.
 
+### 9. A zero-filled log tail made the database refuse to open
+
+**Found by:** reviewing the frame format for damage the simulator does not
+produce. After a crash, real filesystems can extend a file with zero bytes.
+
+**Root cause:** an all-zero frame header is a length of 0 and a CRC of 0, and
+the CRC of an empty payload is 0. Recovery therefore read zeros as valid empty
+records, handed them to the engine, and `Db::open` failed with
+`wal record: truncated`. The simulator only drops, truncates or flips bits, so
+no sweep could reach it.
+
+**Fix:** a zero length is never written (`Wal::append` rejects an empty
+payload) and recovery treats it as a torn tail. `tests/wal_bytes.rs` appends
+zeros to a log and opens the database; before the fix the open failed, after it
+the zeros are discarded and writes continue. The same file also cuts a log at
+every byte and flips every bit.
+
 ## Harness validation (positive control)
 
 Bug #2 above was a false-*positive* (the harness reported loss the engine did not

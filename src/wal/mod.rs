@@ -7,7 +7,7 @@ mod segment;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
-use crate::storage::{Storage, StorageResult};
+use crate::storage::{Storage, StorageError, StorageResult};
 use frame::encode;
 use recovery::{recover, truncate_tail, StopReason};
 use segment::Segment;
@@ -144,7 +144,15 @@ impl Wal {
     }
 
     /// Append one record `payload` and return only once the configured [`Durability`] contract is met.
+    ///
+    /// Empty payloads are rejected: recovery reads a zero length as a zero-filled tail.
     pub fn append(&self, payload: &[u8]) -> StorageResult<()> {
+        if payload.is_empty() {
+            return Err(StorageError::Io {
+                path: self.dir.clone(),
+                message: "empty WAL record".into(),
+            });
+        }
         let frame = encode(payload);
         match self.durability {
             Durability::Always => self.commit_sync_now(frame),

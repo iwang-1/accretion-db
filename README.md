@@ -45,8 +45,8 @@ The run is deterministic. CI
 - **Against sled:** sled was faster in all three matched comparisons, by 2.6x to
   6x. [Comparison](benchmarks/RESULTS.md#6-sled-baseline---matched-durability-wins-and-losses)
 - **Bugs:** [BUGS_FOUND.md](BUGS_FOUND.md) records each one the project caught,
-  including a deleted key that came back and a file removed while still being
-  written.
+  including a deleted key that came back, a file removed while still being
+  written, and a zero-filled log tail that stopped the database from opening.
 
 ## Architecture
 
@@ -180,6 +180,7 @@ cargo test --locked --release --test process_kill -- --nocapture
 |---|---|
 | [Deterministic sweep](tests/crash.rs) | 330 storage boundaries x 4 seeds x 2 durable modes. A second sweep writes and flushes again after reopening. |
 | [Batch atomicity](tests/crash.rs) | 14 batches, 182 boundaries x 4 seeds x 2 modes. |
+| [Byte-exact log damage](tests/wal_bytes.rs) | A 382-byte log cut at every length and with every one of its 3,056 bits flipped, plus a zero-filled tail. |
 | [Random schedules](tests/crash.rs) | 160 generated schedules and three fixed regression sweeps. |
 | [Background compaction](tests/crash.rs) | Crashes during concurrent flush and merge. Thread order varies between runs. |
 | [Snapshots](tests/snapshots.rs) | Readers check 48-key batches while four writers update them and a compactor replaces files. |
@@ -217,6 +218,8 @@ benchmarks run, not how fast they are. The
 
 ## Design boundaries
 
+- A flipped bit in an acknowledged log record ends replay there. Later records
+  are dropped, not skipped. The checksum detects the damage but nothing repairs it.
 - One process owns the database directory. There is no cross-process lock.
 - Snapshots are read-only and live only while the database is open. There are no
   transactions with conflict detection.

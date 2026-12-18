@@ -33,6 +33,8 @@ WAL never interprets record bytes - with an 8-byte header:
 The CRC32 covers **only the payload**. Recovery scans frames from offset 0 and
 stops at the first frame whose header runs past EOF, whose payload runs past EOF,
 or whose CRC does not match - the torn-tail truncation rule (see DESIGN_NOTES.md).
+A zero `payload_len` is never written and counts as a torn tail, so a
+zero-filled tail is discarded.
 
 ### Record payload (one logical mutation)
 
