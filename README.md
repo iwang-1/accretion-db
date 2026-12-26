@@ -118,6 +118,18 @@ fn main() -> Result<(), DbError> {
 The [runnable API example](src/db/read.rs) also runs in `cargo test --doc`.
 A batch groups predetermined mutations. Calculating balances from a previous
 read would require separate synchronization to avoid lost updates.
+`db.delete(key)` removes a key, and `WriteBatch::delete` does so within a batch.
+
+### Options
+
+| `Options` field | Default | What it sets |
+|---|---|---|
+| `durability` | `Always` | `Always`, `GroupCommit` or `OsBuffered` ([compared below](#durability-and-throughput)) |
+| `memtable_size` | 4 MiB | Size at which the in-memory map is flushed to a table |
+| `tier_fanout` | 4 | Tables a tier collects before they are merged; at least 2 |
+| `background_compaction` | `false` | Merge on a separate thread instead of inside the triggering write |
+
+`db.flush()?` flushes on demand.
 
 ## Choose a read API
 
@@ -136,9 +148,6 @@ later manifest install reclaims them.
 Each stream yields `Result<(Vec<u8>, Vec<u8>), DbError>`. A corrupt block
 terminates the merge with one error. This prevents an older value in another
 table from resurfacing when a newer record cannot be read.
-
-Streams yield one `Result` per row. A corrupt block ends the stream with an
-error, so an older value can never reappear in place of an unreadable newer one.
 
 ### First-page reads
 
@@ -160,10 +169,6 @@ If the endpoint is known, the bounded eager scan already does little I/O.
 Streaming helps when the caller knows how many rows it wants but cannot
 predict the last key. These are logical reads through the storage trait. The
 [seven raw runs](benchmarks/raw/scan_pages_arm64_macos.txt) also include wall time.
-
-If you know the last key, an ordinary bounded scan is already cheap. Streaming
-helps when you know only how many rows you want. These are logical reads, not
-disk latency. [Raw runs](benchmarks/raw/scan_pages_arm64_macos.txt)
 
 ## Correctness evidence
 
@@ -215,6 +220,20 @@ writes/s and accretion-db made 364.
 These runs predate the snapshot and streaming changes. CI checks that the
 benchmarks run, not how fast they are. The
 [benchmark report](benchmarks/RESULTS.md) has the hosts, point reads and scans.
+
+### Run the benchmarks
+
+```sh
+cargo run --locked --release --bin accretion-bench -- fill-random --durability group --keys 10000 --concurrency 64
+cargo bench --locked --bench hot_paths
+```
+
+The driver's workloads are `fill-random`, `fill-seq`, `point-read`, `scan` and
+`all` (the default). Its flags are `--engine`, `--durability`, `--keys`,
+`--reads`, `--concurrency`, `--memtable-bytes`, `--background-compaction`,
+`--dir` and `--seed`. `--engine sled` needs `--features bench-sled`. The report's
+[Reproduce section](benchmarks/RESULTS.md#7-reproduce) covers the `fsync` probe
+and the full matrix.
 
 ## Design boundaries
 
